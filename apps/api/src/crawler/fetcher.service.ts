@@ -1231,6 +1231,22 @@ export class ZTTeamFetcherService {
    * ZTTeam: Lấy danh sách link bài viết từ WordPress REST API (sạch, chuẩn và cực nhanh)
    */
   async ztteam_fetchWpRestApiPosts(siteUrl: string, pageNum: number = 1, perPage: number = 20): Promise<{ articles: string[]; totalPages: number } | null> {
+    /** ZTTeam: Timeout cứng 30s bao cả fetch + đọc body (AbortSignal.timeout từng không kích hoạt -> crawler treo 3 ngày) */
+    let timer: NodeJS.Timeout | undefined;
+    const hardTimeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        this.logger.warn(`[WP REST API] Timeout cứng 30s khi lấy trang ${pageNum} của ${siteUrl}`);
+        resolve(null);
+      }, 30000);
+    });
+    try {
+      return await Promise.race([this.ztteam_fetchWpRestApiPostsInner(siteUrl, pageNum, perPage), hardTimeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async ztteam_fetchWpRestApiPostsInner(siteUrl: string, pageNum: number, perPage: number): Promise<{ articles: string[]; totalPages: number } | null> {
     try {
       const u = new URL(siteUrl);
       const endpoint = `${u.origin}/wp-json/wp/v2/posts?page=${pageNum}&per_page=${perPage}&_fields=id,link,title`;

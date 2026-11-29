@@ -8,11 +8,25 @@ import { ZTTeamCrawlerService } from './crawler.service';
 import Parser from 'rss-parser';
 import { TelegramService, ztteam_extractErrorMessage } from '../telegram/telegram.service';
 
+/** ZTTeam: Promise.race với timeout cứng (không phụ thuộc AbortSignal của fetch) */
+export function ztteam_withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 @Injectable()
 export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
   private readonly logger = new Logger(ZTTeamCrawlerCron.name);
   private rssParser: Parser;
   private isRunning = false;
+  /** ZTTeam: Mốc thời gian + token của lượt chạy hiện tại, dùng cho watchdog gỡ khóa khi lượt chạy bị treo */
+  private runningSince = 0;
+  private runToken = 0;
+  private static readonly STALE_LOCK_MS = 60 * 60 * 1000; /** 60 phút không xong -> coi như treo */
+  private static readonly SOURCE_TIMEOUT_MS = 30 * 60 * 1000; /** Mỗi nguồn tối đa 30 phút */
 
   constructor(
     private readonly prisma: PrismaService,
@@ -44,10 +58,25 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
       return;
     }
     if (this.isRunning) {
-      this.logger.warn('Crawler cron is already running, skipping this tick');
-      return;
+      const runningMs = Date.now() - this.runningSince;
+      if (runningMs < ZTTeamCrawlerCron.STALE_LOCK_MS) {
+        this.logger.warn(`Crawler cron is already running (${Math.round(runningMs / 60000)}m), skipping this tick`);
+        return;
+      }
+      /**
+       * ZTTeam Watchdog: Lượt trước treo (fetch không bao giờ resolve dù có AbortSignal) -> gỡ khóa.
+       * Trước đây cờ isRunning kẹt vĩnh viễn, crawler ngừng cào bài cho tới khi restart container.
+       */
+      this.logger.error(`[Crawler Watchdog] Lượt cào trước đã chạy ${Math.round(runningMs / 60000)} phút (treo) -> gỡ khóa và chạy lại.`);
+      this.telegramService.ztteam_sendMessage(
+        `⚠️ *[CRAWLER WATCHDOG]*
+
+Lượt cào bài bị treo ${Math.round(runningMs / 60000)} phút -> đã tự động gỡ khóa và chạy lại.`
+      ).catch(() => {});
     }
+    const myToken = ++this.runToken;
     this.isRunning = true;
+    this.runningSince = Date.now();
     this.logger.log('Starting Auto-Crawler Cron...');
 
     try {
@@ -93,7 +122,12 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
         this.logger.log(`Crawling source: ${source.source_url} for site: ${source.target_site.wp_url}`);
         
         try {
-          await this.ztteam_crawlSource(source);
+          /** Timeout cứng cho từng nguồn: 1 nguồn treo không được khóa cả hệ thống */
+          await ztteam_withTimeout(
+            this.ztteam_crawlSource(source),
+            ZTTeamCrawlerCron.SOURCE_TIMEOUT_MS,
+            `Crawl source ${source.id} vượt quá ${ZTTeamCrawlerCron.SOURCE_TIMEOUT_MS / 60000} phút`,
+          );
         } catch (error: any) {
           this.logger.error(`Failed to crawl source ${source.id}: ${error.message}`);
         }
@@ -101,7 +135,10 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
     } catch (error: any) {
       this.logger.error(`Crawler cron failed: ${error.message}`);
     } finally {
-      this.isRunning = false;
+      /** Chỉ lượt chạy hiện tại mới được gỡ khóa (lượt treo cũ resolve muộn không được đè lên lượt mới) */
+      if (myToken === this.runToken) {
+        this.isRunning = false;
+      }
       this.logger.log('Auto-Crawler Cron finished.');
     }
   }
