@@ -112,6 +112,7 @@ export class ZTTeamPublisherCron {
       }
 
       const now = new Date();
+      const fbCooldowns = await this.ztteam_loadFbCooldowns();
 
       /** 4. Duyệt các Page để lọc ra danh sách bài viết ứng viên đủ điều kiện xuất bản */
       const eligibleCandidates: Array<{
@@ -127,6 +128,12 @@ export class ZTTeamPublisherCron {
 
         /** Nếu Page đang tắt tự động đăng bài hoặc bị vô hiệu hóa thì bỏ qua */
         if (auto_publish_enabled === false || page.is_active === false) {
+          continue;
+        }
+
+        /** ZTTeam: Facebook đang chặn (Code 368) tài khoản/Page này -> nghỉ hẳn, không gọi API để block không bị kéo dài */
+        const cooldownUntil = this.ztteam_getActiveCooldown(fbCooldowns, page, now);
+        if (cooldownUntil) {
           continue;
         }
 
@@ -542,6 +549,21 @@ export class ZTTeamPublisherCron {
         extractedError.includes('xác nhận danh tính') ||
         extractedError.includes('confirm your identity');
 
+      /**
+       * ZTTeam: Facebook chặn tạm thời (Code 368 rate limit / security limit) -> KHÔNG tính là lần thử, KHÔNG đánh FAILED.
+       * Đặt cooldown cho tài khoản/Page và giữ bài lại để đăng sau khi hết chặn.
+       * Trước đây hệ thống thử lại liên tục -> đốt hàng trăm bài thành FAILED và kéo dài thời gian bị chặn.
+       */
+      const fbBlockKind = isIdentityCheckpoint ? null : this.ztteam_classifyFbBlock(extractedError);
+      if (fbBlockKind) {
+        await this.ztteam_applyFbCooldown(page, fbBlockKind, extractedError);
+        await this.prisma.ztteam_reels.update({
+          where: { id: reel.id },
+          data: { error_log: `[FB COOLDOWN ${fbBlockKind}] Facebook tạm chặn, bài được giữ lại để đăng sau: ${extractedError}` },
+        }).catch(() => {});
+        return;
+      }
+
       let currentRetries = (reel.post_retry_count || 0) + 1;
       this.logger.error(`Failed to auto-publish reel ${reel.id} (Attempt ${currentRetries}/3): ${extractedError}`);
 
@@ -753,6 +775,21 @@ export class ZTTeamPublisherCron {
         extractedError.includes('xác nhận danh tính') ||
         extractedError.includes('confirm your identity');
 
+      /**
+       * ZTTeam: Facebook chặn tạm thời (Code 368 rate limit / security limit) -> KHÔNG tính là lần thử, KHÔNG đánh FAILED.
+       * Đặt cooldown cho tài khoản/Page và giữ bài lại để đăng sau khi hết chặn.
+       * Trước đây hệ thống thử lại liên tục -> đốt hàng trăm bài thành FAILED và kéo dài thời gian bị chặn.
+       */
+      const fbBlockKind = isIdentityCheckpoint ? null : this.ztteam_classifyFbBlock(extractedError);
+      if (fbBlockKind) {
+        await this.ztteam_applyFbCooldown(page, fbBlockKind, extractedError);
+        await this.prisma.ztteam_images.update({
+          where: { id: image.id },
+          data: { error_log: `[FB COOLDOWN ${fbBlockKind}] Facebook tạm chặn, bài được giữ lại để đăng sau: ${extractedError}` },
+        }).catch(() => {});
+        return;
+      }
+
       let currentRetries = (image.post_retry_count || 0) + 1;
       this.logger.error(`Failed to auto-publish image ${image.id} (Attempt ${currentRetries}/3): ${extractedError}`);
 
@@ -817,6 +854,76 @@ export class ZTTeamPublisherCron {
   }
 
   /**
+   * ZTTeam FB Cooldown: lưu trong ztteam_settings (key fb_cooldown_acc_<accountId> / fb_cooldown_page_<pageId>, value ISO date)
+   * - rate_limit (368/1390008 "We limit how often you can post"): chặn theo tài khoản FB -> nghỉ cả tài khoản 6 giờ
+   * - security_limited (368/1404112 "limited access to the site for a few days"): nghỉ riêng Page đó 48 giờ
+   */
+  private static readonly FB_COOLDOWN_PREFIX = 'fb_cooldown_';
+  private static readonly FB_COOLDOWN_HOURS = { rate_limit: 6, security_limited: 48 } as const;
+
+  private async ztteam_loadFbCooldowns(): Promise<Map<string, Date>> {
+    const map = new Map<string, Date>();
+    try {
+      const rows = await this.prisma.ztteam_settings.findMany({
+        where: { key: { startsWith: ZTTeamPublisherCron.FB_COOLDOWN_PREFIX } },
+      });
+      for (const r of rows) {
+        const until = new Date(r.value);
+        if (!isNaN(until.getTime())) map.set(r.key, until);
+      }
+    } catch (e: any) {
+      this.logger.error(`[FB Cooldown] Không đọc được cooldown: ${e.message}`);
+    }
+    return map;
+  }
+
+  private ztteam_getActiveCooldown(cooldowns: Map<string, Date>, page: any, now: Date): Date | null {
+    const keys = [`${ZTTeamPublisherCron.FB_COOLDOWN_PREFIX}page_${page.id}`];
+    if (page.fb_account_id) keys.push(`${ZTTeamPublisherCron.FB_COOLDOWN_PREFIX}acc_${page.fb_account_id}`);
+    let latest: Date | null = null;
+    for (const k of keys) {
+      const until = cooldowns.get(k);
+      if (until && until > now && (!latest || until > latest)) latest = until;
+    }
+    return latest;
+  }
+
+  private ztteam_classifyFbBlock(err: string): 'rate_limit' | 'security_limited' | null {
+    if (err.includes('1404112') || err.includes('limited access to the site')) return 'security_limited';
+    if (err.includes('1390008') || err.includes('We limit how often you can post')) return 'rate_limit';
+    return null;
+  }
+
+  private async ztteam_applyFbCooldown(page: any, kind: 'rate_limit' | 'security_limited', err: string): Promise<void> {
+    const byAccount = kind === 'rate_limit' && !!page.fb_account_id;
+    const key = `${ZTTeamPublisherCron.FB_COOLDOWN_PREFIX}${byAccount ? `acc_${page.fb_account_id}` : `page_${page.id}`}`;
+    const hours = ZTTeamPublisherCron.FB_COOLDOWN_HOURS[kind];
+    const until = new Date(Date.now() + hours * 60 * 60 * 1000);
+    try {
+      const existing = await this.prisma.ztteam_settings.findUnique({ where: { key } });
+      const wasActive = existing && new Date(existing.value) > new Date();
+      await this.prisma.ztteam_settings.upsert({
+        where: { key },
+        create: { key, value: until.toISOString() },
+        update: { value: until.toISOString() },
+      });
+      const scope = byAccount ? `tài khoản FB "${page.fb_account?.name || page.fb_account_id}" (mọi Page)` : `Page "${page.name}"`;
+      this.logger.warn(`[FB Cooldown] ${kind}: tạm dừng ${scope} ${hours} giờ tới ${until.toISOString()}`);
+      if (!wasActive) {
+        this.telegramService.ztteam_sendMessage(
+          `⛔ *[FACEBOOK TẠM CHẶN - TỰ ĐỘNG NGHỈ]*\n\n` +
+          `Phạm vi: ${scope}\n` +
+          `Loại: ${kind === 'rate_limit' ? 'Giới hạn tần suất đăng/comment (368/1390008)' : 'Hạn chế bảo mật vài ngày (368/1404112)'}\n` +
+          `Nghỉ: ${hours} giờ (bài được giữ lại, không bị đánh FAILED)\n` +
+          `Lỗi: ${err.slice(0, 200)}`
+        ).catch(() => {});
+      }
+    } catch (e: any) {
+      this.logger.error(`[FB Cooldown] Không lưu được cooldown ${key}: ${e.message}`);
+    }
+  }
+
+  /**
    * Helper slugify chuỗi văn bản cho tracking link
    */
   private ztteam_slugify(text: string): string {
@@ -844,6 +951,7 @@ export class ZTTeamPublisherCron {
 
     try {
       const now = new Date();
+      const fbCooldowns = await this.ztteam_loadFbCooldowns();
 
       /** Bước 1: Quét các bài viết đăng sau 60 phút nhưng chưa đăng comment mồi (comment_step = 0) */
       const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000);
@@ -868,6 +976,7 @@ export class ZTTeamPublisherCron {
 
       for (const img of step0Images) {
         if (!img.page?.fb_page_id || !img.fb_post_id) continue;
+        if (this.ztteam_getActiveCooldown(fbCooldowns, img.page, now)) continue;
 
         /** Kiểm tra giãn cách thời gian an toàn nếu đã từng thử thất bại trước đó */
         if (img.post_retry_count > 0) {
@@ -968,6 +1077,7 @@ export class ZTTeamPublisherCron {
 
       for (const img of step1Images) {
         if (!img.page?.fb_page_id || !img.hook_comment_id || !img.hook_comment_at) continue;
+        if (this.ztteam_getActiveCooldown(fbCooldowns, img.page, now)) continue;
 
         /** Kiểm tra giãn cách thời gian an toàn nếu từng thử thất bại ở Step 2 */
         if (img.post_retry_count > 0) {
