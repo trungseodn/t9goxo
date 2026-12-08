@@ -27,6 +27,15 @@ export class ZTTeamCrawlerCron implements OnApplicationBootstrap {
   private runToken = 0;
   private static readonly STALE_LOCK_MS = 60 * 60 * 1000; /** 60 phút không xong -> coi như treo */
   private static readonly SOURCE_TIMEOUT_MS = 30 * 60 * 1000; /** Mỗi nguồn tối đa 30 phút */
+  /**
+   * ZTTeam Early-Stop: dừng quét sâu khi gặp N trang liên tiếp không có bài mới.
+   * Trước đây các nguồn đã cào hết (hinhcute, dijbi, daytodayusa...) quét lại 150-200 trang MỖI lượt (~3 phút/nguồn),
+   * chiếm ~75% thời gian crawler trong khi không tạo ra bài nào -> các nguồn còn bài phải xếp hàng chờ.
+   * Vẫn cho phép quét sâu toàn bộ định kỳ (FULL_DEEP_SCAN_INTERVAL_MS) để không bỏ sót bài cũ nằm sâu.
+   */
+  private static readonly MAX_CONSECUTIVE_EMPTY_PAGES = 15;
+  private static readonly FULL_DEEP_SCAN_INTERVAL_MS = 6 * 60 * 60 * 1000;
+  private readonly lastFullDeepScanAt = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -264,6 +273,12 @@ Lượt cào bài bị treo ${Math.round(runningMs / 60000)} phút -> đã tự 
     let wpRestAvailable: boolean | null = null;
     let isRssSource = false;
     let scannedPagesCount = 0;
+    let consecutiveEmptyPages = 0;
+    const lastFullScan = this.lastFullDeepScanAt.get(source.id) || 0;
+    const allowFullDeepScan = isManualTrigger || Date.now() - lastFullScan >= ZTTeamCrawlerCron.FULL_DEEP_SCAN_INTERVAL_MS;
+    if (allowFullDeepScan) {
+      this.lastFullDeepScanAt.set(source.id, Date.now());
+    }
 
     this.logger.log(
       `[Deep Crawler] Bắt đầu quét sâu nguồn: ${source.source_url} (Độ sâu tối đa: ${maxScanPages} trang, Mục tiêu bài/lần: ${maxArticlesPerCycle})`
@@ -415,6 +430,15 @@ Lượt cào bài bị treo ${Math.round(runningMs / 60000)} phút -> đã tự 
 
       if (unCrawledOnThisPage.length > 0) {
         urlsToFetch.push(...unCrawledOnThisPage);
+        consecutiveEmptyPages = 0;
+      } else {
+        consecutiveEmptyPages++;
+        if (!allowFullDeepScan && consecutiveEmptyPages >= ZTTeamCrawlerCron.MAX_CONSECUTIVE_EMPTY_PAGES) {
+          this.logger.log(
+            `[Deep Crawler] ${consecutiveEmptyPages} trang liên tiếp không có bài mới -> dừng sớm ${source.source_url} (quét sâu toàn bộ định kỳ mỗi ${ZTTeamCrawlerCron.FULL_DEEP_SCAN_INTERVAL_MS / 3600000} giờ).`
+          );
+          break;
+        }
       }
 
       // Nếu đã tích lũy đủ số lượng bài mới cần thiết cho đợt xử lý, dừng quét phân trang để bắt đầu cào bài
