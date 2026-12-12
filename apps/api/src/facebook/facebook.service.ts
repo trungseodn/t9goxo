@@ -5,6 +5,7 @@ import { TelegramService } from '../telegram/telegram.service';
 import { ZTTeamAIService } from '../ai/ai.service';
 import { ZTTeamStoryTestService } from '../story-test/story-test.service';
 import { firstValueFrom } from 'rxjs';
+import { ztteam_isAdminUser, ztteam_ownerScope } from '../common/ztteam_access.util';
 
 @Injectable()
 export class ZTTeamFacebookService {
@@ -418,7 +419,7 @@ export class ZTTeamFacebookService {
               where: { id: existingPage.id },
               data: pageData
             });
-          } else if (existingPage.fb_account?.owner_user_id === userId) {
+          } else if (existingPage.fb_account?.owner_user_id === userId || (await ztteam_isAdminUser(this.prisma, userId))) {
             await this.prisma.ztteam_pages.update({
               where: { id: existingPage.id },
               data: { ...pageData, fb_account_id: fbAccount.id }
@@ -631,8 +632,9 @@ export class ZTTeamFacebookService {
   }
 
   async ztteam_getConnectedPages(userId: string) {
+    const ownerScope = await ztteam_ownerScope(this.prisma, userId);
     const fbAccounts = await this.prisma.ztteam_fb_accounts.findMany({
-      where: { owner_user_id: userId },
+      where: ownerScope,
       select: { id: true }
     });
 
@@ -642,7 +644,7 @@ export class ZTTeamFacebookService {
 
     /** ZTTeam: Nạp danh mục website WordPress để map sang domain hiển thị trên Card Fanpage */
     const targetSites = await this.prisma.ztteam_target_sites.findMany({
-      where: { owner_user_id: userId },
+      where: ownerScope,
       select: { id: true, wp_url: true }
     });
     const targetSiteMap = new Map<string, string>();
@@ -897,7 +899,7 @@ export class ZTTeamFacebookService {
       }
     });
 
-    if (!page || page.fb_account.owner_user_id !== userId) {
+    if (!page || (page.fb_account.owner_user_id !== userId && !(await ztteam_isAdminUser(this.prisma, userId)))) {
       throw new Error('Fanpage không tồn tại hoặc bạn không có quyền');
     }
 
@@ -1070,7 +1072,7 @@ export class ZTTeamFacebookService {
       include: { fb_account: true }
     });
 
-    if (!page || page.fb_account.owner_user_id !== userId) {
+    if (!page || (page.fb_account.owner_user_id !== userId && !(await ztteam_isAdminUser(this.prisma, userId)))) {
       throw new Error('Fanpage không tồn tại hoặc bạn không có quyền');
     }
 
@@ -1222,7 +1224,7 @@ export class ZTTeamFacebookService {
           { id: { in: pageIds } },
           { fb_page_id: { in: pageIds } }
         ],
-        fb_account: { owner_user_id: userId }
+        fb_account: await ztteam_ownerScope(this.prisma, userId)
       }
     });
 
@@ -1314,7 +1316,7 @@ export class ZTTeamFacebookService {
           { id: { in: pageIds } },
           { fb_page_id: { in: pageIds } }
         ],
-        fb_account: { owner_user_id: userId }
+        fb_account: await ztteam_ownerScope(this.prisma, userId)
       },
       orderBy: { name: 'asc' }
     });
@@ -1456,7 +1458,7 @@ export class ZTTeamFacebookService {
     if (!page) {
       throw new Error('Fanpage không tồn tại trong hệ thống');
     }
-    if (page.fb_account.owner_user_id !== userId) {
+    if (page.fb_account.owner_user_id !== userId && !(await ztteam_isAdminUser(this.prisma, userId))) {
       throw new Error('Bạn không có quyền thao tác trên Fanpage này');
     }
 
@@ -2057,7 +2059,7 @@ export class ZTTeamFacebookService {
       throw new BadRequestException('Fanpage không tồn tại');
     }
 
-    if (page.fb_account.owner_user_id !== userId) {
+    if (page.fb_account.owner_user_id !== userId && !(await ztteam_isAdminUser(this.prisma, userId))) {
       throw new BadRequestException('Bạn không có quyền xóa Fanpage này');
     }
 
@@ -2068,7 +2070,7 @@ export class ZTTeamFacebookService {
       where: {
         id: { not: internalPageId },
         fb_account: {
-          owner_user_id: userId,
+          owner_user_id: page.fb_account.owner_user_id,
         },
       },
       orderBy: { id: 'asc' },
@@ -2358,7 +2360,7 @@ export class ZTTeamFacebookService {
 
   async ztteam_togglePageActive(pageId: string, userId: string, isActive: boolean) {
     const page = await this.prisma.ztteam_pages.findFirst({
-      where: { fb_page_id: pageId, fb_account: { owner_user_id: userId } }
+      where: { fb_page_id: pageId, fb_account: await ztteam_ownerScope(this.prisma, userId) }
     });
 
     if (!page) {
@@ -2381,7 +2383,7 @@ export class ZTTeamFacebookService {
     /** 1. Tự động dọn dẹp các bản ghi Nick FB trùng lặp bị rỗng (0 Fanpage) */
     try {
       const allAccounts = await this.prisma.ztteam_fb_accounts.findMany({
-        where: { owner_user_id: userId },
+        where: await ztteam_ownerScope(this.prisma, userId),
         include: { pages: true }
       });
       
@@ -2418,7 +2420,7 @@ export class ZTTeamFacebookService {
       this.logger.warn(`Deduplicate fb accounts failed: ${e.message}`);
     }
 
-    const whereAccount: any = { owner_user_id: userId };
+    const whereAccount: any = { ...(await ztteam_ownerScope(this.prisma, userId)) };
     if (accountId) whereAccount.id = accountId;
 
     const accounts = await this.prisma.ztteam_fb_accounts.findMany({
@@ -2609,7 +2611,7 @@ export class ZTTeamFacebookService {
 
   async ztteam_getConnectedAccounts(userId: string) {
     const accounts = await this.prisma.ztteam_fb_accounts.findMany({
-      where: { owner_user_id: userId },
+      where: await ztteam_ownerScope(this.prisma, userId),
       include: { pages: true },
       orderBy: { created_at: 'desc' }
     });
@@ -2628,7 +2630,7 @@ export class ZTTeamFacebookService {
 
   async ztteam_deleteAccount(accountId: string, userId: string) {
     const acc = await this.prisma.ztteam_fb_accounts.findFirst({
-      where: { id: accountId, owner_user_id: userId }
+      where: { id: accountId, ...(await ztteam_ownerScope(this.prisma, userId)) }
     });
 
     if (!acc) {
