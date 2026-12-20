@@ -1772,7 +1772,8 @@ export class ZTTeamFacebookService {
   }
 
   /**
-   * Publish a generated Reel to the Fanpage
+   * Publish a generated Reel to the Fanpage using official Facebook Reels Publishing API (3-phase: start -> rupload -> finish).
+   * Falls back to legacy /{pageId}/videos ONLY on non-block Reel format errors so publishing never stalls.
    */
   async ztteam_publishReel(pageId: string, videoPath: string, description: string) {
     const page = await this.prisma.ztteam_pages.findFirst({
@@ -1783,26 +1784,136 @@ export class ZTTeamFacebookService {
       throw new Error('Fanpage không tồn tại hoặc chưa cấu hình token');
     }
 
-    try {
-      const FormData = require('form-data');
-      const fs = require('fs');
-      const form = new FormData();
-      form.append('access_token', page.page_token_encrypted);
-      form.append('description', description);
-      form.append('source', fs.createReadStream(videoPath));
+    const fs = require('fs');
+    const accessToken = page.page_token_encrypted;
+    const stat = fs.statSync(videoPath);
+    const fileSize = stat.size;
 
-      const response = await firstValueFrom(
+    /** Helper: detect FB rate-limit / security / checkpoint / auth errors that MUST NOT trigger fallback */
+    const isCriticalFbBlock = (err: any): boolean => {
+      const fbErr = err?.response?.data?.error;
+      const code = Number(fbErr?.code);
+      const subcode = Number(fbErr?.error_subcode);
+      const msg = String(fbErr?.message || err?.message || '');
+      return (
+        code === 368 ||
+        code === 190 ||
+        subcode === 1390008 ||
+        subcode === 1404112 ||
+        subcode === 4854002 ||
+        msg.includes('4854002') ||
+        msg.includes('1390008') ||
+        msg.includes('1404112') ||
+        msg.includes('We limit how often you can post') ||
+        msg.includes('limited access to the site') ||
+        msg.includes('confirm your identity')
+      );
+    };
+
+    try {
+      /** PHASE 1: Initialize Reels upload session */
+      const startRes = await firstValueFrom(
         this.httpService.post(
-          `https://graph.facebook.com/${this.API_VERSION}/${pageId}/videos`,
-          form,
-          { headers: form.getHeaders(), maxBodyLength: Infinity }
+          `https://graph.facebook.com/${this.API_VERSION}/${pageId}/video_reels`,
+          null,
+          {
+            params: {
+              upload_phase: 'start',
+              access_token: accessToken,
+            },
+            timeout: 30000,
+          }
         )
       );
 
-      return response.data;
-    } catch (error: any) {
-      this.logger.error('Error publishing reel to Facebook', error.response?.data || error.message);
-      throw error;
+      const videoId: string | undefined = startRes.data?.video_id;
+      const uploadUrl: string =
+        startRes.data?.upload_url ||
+        `https://rupload.facebook.com/video-upload/${this.API_VERSION}/${videoId}`;
+
+      if (!videoId) {
+        throw new Error(`Reels API start phase did not return video_id: ${JSON.stringify(startRes.data)}`);
+      }
+
+      /** PHASE 2: Upload raw binary file to rupload.facebook.com with explicit file_size & offset */
+      const videoBuffer = fs.readFileSync(videoPath);
+      await firstValueFrom(
+        this.httpService.post(uploadUrl, videoBuffer, {
+          headers: {
+            Authorization: `OAuth ${accessToken}`,
+            offset: '0',
+            file_size: String(fileSize),
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(fileSize),
+          },
+          maxBodyLength: Infinity,
+          maxContentLength: Infinity,
+          timeout: 180000,
+        })
+      );
+
+      /** PHASE 3: Finish & publish directly into Facebook Reels feed */
+      const finishRes = await firstValueFrom(
+        this.httpService.post(
+          `https://graph.facebook.com/${this.API_VERSION}/${pageId}/video_reels`,
+          null,
+          {
+            params: {
+              access_token: accessToken,
+              video_id: videoId,
+              upload_phase: 'finish',
+              video_state: 'PUBLISHED',
+              description,
+            },
+            timeout: 60000,
+          }
+        )
+      );
+
+      this.logger.log(`[FB Reels API] Published Reel successfully via /video_reels (page=${pageId}, video_id=${videoId})`);
+      return {
+        ...finishRes.data,
+        id: videoId,
+        post_id: finishRes.data?.post_id || videoId,
+        publish_channel: 'video_reels',
+      };
+    } catch (reelsError: any) {
+      if (isCriticalFbBlock(reelsError)) {
+        this.logger.error(
+          `[FB Reels API] Critical Facebook block/auth error on page ${pageId}, aborting without fallback`,
+          reelsError.response?.data || reelsError.message
+        );
+        throw reelsError;
+      }
+
+      const reelsErrMsg = reelsError?.response?.data?.error?.message || reelsError?.message || 'Unknown Reels API error';
+      this.logger.warn(
+        `[FB Reels API] /video_reels failed for page ${pageId} (${reelsErrMsg}). Falling back to /{pageId}/videos...`
+      );
+
+      try {
+        const FormData = require('form-data');
+        const form = new FormData();
+        form.append('access_token', accessToken);
+        form.append('description', description);
+        form.append('source', fs.createReadStream(videoPath));
+
+        const response = await firstValueFrom(
+          this.httpService.post(
+            `https://graph.facebook.com/${this.API_VERSION}/${pageId}/videos`,
+            form,
+            { headers: form.getHeaders(), maxBodyLength: Infinity, maxContentLength: Infinity, timeout: 180000 }
+          )
+        );
+
+        return {
+          ...response.data,
+          publish_channel: 'videos_fallback',
+        };
+      } catch (fallbackError: any) {
+        this.logger.error('Error publishing reel to Facebook (fallback /videos)', fallbackError.response?.data || fallbackError.message);
+        throw fallbackError;
+      }
     }
   }
 
@@ -1967,6 +2078,45 @@ export class ZTTeamFacebookService {
     const resultMap = new Map<string, { views: number; description?: string }>();
     if (!page || !page.page_token_encrypted) return resultMap;
 
+    const ingestList = (items: any[]) => {
+      for (const v of items) {
+        if (!v?.id) continue;
+        const vViews = Number(v.views) || 0;
+        let bluePlays = 0;
+        let totalPlays = 0;
+        if (v.video_insights?.data) {
+          for (const m of v.video_insights.data) {
+            if (m.name === 'blue_reels_play_count') bluePlays = m.values?.[0]?.value || 0;
+            if (m.name === 'fb_reels_total_plays') totalPlays = m.values?.[0]?.value || 0;
+          }
+        }
+        const computedViews = Math.max(vViews, bluePlays, totalPlays);
+        const existing = resultMap.get(v.id);
+        resultMap.set(v.id, {
+          views: Math.max(existing?.views || 0, computedViews),
+          description: v.description || existing?.description || '',
+        });
+      }
+    };
+
+    try {
+      const reelsRes = await firstValueFrom(
+        this.httpService.get(
+          `https://graph.facebook.com/${this.API_VERSION}/${page.fb_page_id}/video_reels`,
+          {
+            params: {
+              fields: 'id,views,description,video_insights.metric(blue_reels_play_count,fb_reels_total_plays){values}',
+              limit,
+              access_token: page.page_token_encrypted,
+            }
+          }
+        )
+      );
+      ingestList(reelsRes.data?.data || []);
+    } catch (e: any) {
+      this.logger.warn(`Failed to fetch recent video_reels for page ${page.name}: ${e.response?.data?.error?.message || e.message}`);
+    }
+
     try {
       const response = await firstValueFrom(
         this.httpService.get(
@@ -1980,22 +2130,7 @@ export class ZTTeamFacebookService {
           }
         )
       );
-      const videos = response.data?.data || [];
-      for (const v of videos) {
-        const vViews = Number(v.views) || 0;
-        let bluePlays = 0;
-        let totalPlays = 0;
-        if (v.video_insights?.data) {
-          for (const m of v.video_insights.data) {
-            if (m.name === 'blue_reels_play_count') bluePlays = m.values?.[0]?.value || 0;
-            if (m.name === 'fb_reels_total_plays') totalPlays = m.values?.[0]?.value || 0;
-          }
-        }
-        resultMap.set(v.id, {
-          views: Math.max(vViews, bluePlays, totalPlays),
-          description: v.description || '',
-        });
-      }
+      ingestList(response.data?.data || []);
     } catch (e: any) {
       this.logger.warn(`Failed to fetch recent videos for page ${page.name}: ${e.response?.data?.error?.message || e.message}`);
     }

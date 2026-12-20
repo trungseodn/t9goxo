@@ -9,24 +9,24 @@ import { ztteam_getReelsPath, ztteam_getImagesPath, ztteam_getStorageRoot } from
 import { TelegramService, ztteam_extractErrorMessage } from '../telegram/telegram.service';
 
 /**
- * ZTTeam: Kho Mồi Kích Hoạt Đa Dạng (Dynamic Viral Hook Comments)
- * Luân phiên và ngẫu nhiên các mẫu câu kích thích tò mò và kêu gọi để lại comment
- * Giúp tối ưu tương tác tự nhiên và tuyệt đối chống Facebook quét trùng lặp spam.
+ * ZTTeam: Kho Câu Hỏi Thảo Luận Tự Nhiên (Organic Discussion Starters)
+ * Tuyệt đối tránh các từ khóa "Comment YES / NEXT / MORE" dễ bị thuật toán Meta phạt Engagement Bait.
+ * Kích thích độc giả bày tỏ quan điểm thật để tăng thời gian tương tác và điểm đề xuất tự nhiên.
  */
 export function ztteam_getRandomHookComment(seed?: string): string {
   const HOOK_TEMPLATES = [
-    `...I know you're all very curious about what happens next, so if you want to read on, leave "YES" in the comments below! 👇`,
-    `...Want to know the full truth of what happened next? Drop a "YES" or "NEXT" below! 👇🔥`,
-    `...The next part will leave you completely speechless! Leave "YES" in the comments if you want me to share it right away! 👇✨`,
-    `...Curious about the unexpected twist? Comment "YES" down below to continue reading! 👇👀`,
-    `...If you're eager to see how this story ends, let me know by leaving a "YES" in the comments! 👇❤️`,
-    `...Things took a crazy turn right after this! Drop "YES" below and I'll post the continuation! 👇💬`,
-    `...Can you guess what happened next? Leave "YES" in the comments if you want the next part! 👇👇`,
-    `...The ending completely shocked everyone! Comment "YES" or "MORE" below if you want the full story! 👇⚡`,
-    `...Are you ready for the shocking revelation? Leave "YES" down below to find out! 👇😲`,
-    `...You won't believe what they discovered next! Comment "YES" below and I'll send you the rest! 👇🙏`,
-    `...Want to know how this ends? Drop a quick "YES" below and I'll unlock Part 2 for you! 👇💫`,
-    `...I was blown away when I read the ending! Leave "YES" below if you want the conclusion! 👇📖`
+    `What would you have done if you were in their shoes?`,
+    `Do you think they handled this the right way, or went too far?`,
+    `Would you have stayed quiet or spoken up right on the spot?`,
+    `Honest question — how would you have reacted in that moment?`,
+    `Sometimes the quietest people have the biggest turning points. What are your thoughts?`,
+    `Was this reaction completely justified, or would you have handled it differently?`,
+    `Have you ever seen something like this happen in real life?`,
+    `If this happened to someone in your family, what advice would you give them?`,
+    `At what point do you think enough is enough in a situation like this?`,
+    `I'm curious where everyone stands on this one — who was really in the wrong here?`,
+    `Would you have walked away, or stood your ground until the truth came out?`,
+    `What part of this story surprised you the most?`
   ];
 
   if (seed) {
@@ -41,6 +41,100 @@ export function ztteam_getRandomHookComment(seed?: string): string {
 
   const randomIndex = Math.floor(Math.random() * HOOK_TEMPLATES.length);
   return HOOK_TEMPLATES[randomIndex];
+}
+
+/**
+ * ZTTeam: Chuẩn hóa Caption ngắn gọn chuẩn Facebook Reels (1-2 câu hook + 3-4 hashtag xoay vòng)
+ * - Loại bỏ các chuỗi Engagement Bait ("FULL STORY IN THE COMMENT 👇👇👇")
+ * - Loại bỏ link ngoài (URL/UTM) ra khỏi caption Reels để tránh bị bóp phân phối
+ * - Tránh tiêu đề VIẾT HOA TOÀN BỘ (ALL CAPS)
+ */
+export function ztteam_formatReelCaption(
+  rawCaption?: string | null,
+  fallbackTitle?: string | null,
+  pageTags?: string[] | null,
+  seed?: string
+): string {
+  const cleanText = (input: string) =>
+    input
+      .replace(/https?:\/\/\S+/gi, '')
+      .replace(/\.\.\.\s*FULL STORY IN THE COMMENT[^\n]*/gi, '')
+      .replace(/FULL STORY IN THE COMMENT[^\n]*/gi, '')
+      .replace(/(👉|🔥|📌|👇|🔗)\s*(Discover more|Read the full story|Check out the details|Full article link|Learn more|Read full story)[^\n]*/gi, '')
+      .replace(/👇+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const normalizeAllCaps = (text: string): string => {
+    const letters = text.replace(/[^a-zA-Z]/g, '');
+    if (letters.length > 12 && letters === letters.toUpperCase()) {
+      const lower = text.toLowerCase();
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    }
+    return text;
+  };
+
+  let base = cleanText(rawCaption || '');
+  const titleClean = normalizeAllCaps(cleanText(fallbackTitle || ''));
+
+  if (!base) {
+    base = titleClean || 'A story you will not forget.';
+  } else {
+    /** Lấy câu mở đầu ngắn gọn (tối đa ~210 ký tự) để tối ưu hiển thị Reels không bị cắt chữ */
+    const lines = (rawCaption || '')
+      .split(/\n+/)
+      .map(l => cleanText(l))
+      .filter(l => l.length > 0 && !/^#/.test(l));
+
+    let chosen = '';
+    if (lines.length >= 2 && lines[0].length < 130) {
+      const firstLine = normalizeAllCaps(lines[0]);
+      const secondSentence = (lines[1].match(/[^.!?]+[.!?]+/)?.[0] || lines[1]).trim();
+      chosen = `${firstLine} ${secondSentence}`.trim();
+    } else if (lines.length > 0) {
+      chosen = normalizeAllCaps(lines[0]);
+    } else {
+      chosen = normalizeAllCaps(base);
+    }
+
+    if (chosen.length > 220) {
+      const cut = chosen.slice(0, 215);
+      const lastBreak = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('!'), cut.lastIndexOf('?'), cut.lastIndexOf(' '));
+      chosen = (lastBreak > 80 ? cut.slice(0, lastBreak) : cut).trim().replace(/[,;:\-]+$/, '') + '...';
+    }
+    base = chosen;
+  }
+
+  /** Giữ lại hashtag sẵn có nếu bài đã có (tối đa 4), hoặc sinh 3-4 hashtag phù hợp xoay vòng */
+  const existingTags = (rawCaption || '').match(/#[a-zA-Z0-9_]+/g) || [];
+  let hashtags: string[] = [];
+
+  if (existingTags.length >= 2) {
+    hashtags = [...new Set(existingTags)].slice(0, 4);
+  } else {
+    const customPageTags = (pageTags || [])
+      .map(t => '#' + String(t).replace(/[^a-zA-Z0-9]/g, '').toLowerCase())
+      .filter(t => t.length > 2);
+
+    const HASHTAG_POOLS = [
+      ['#storytime', '#truestory', '#plottwist', '#reels'],
+      ['#reallifestory', '#lifelessons', '#unbelievable', '#storytelling'],
+      ['#shortstory', '#emotionalstory', '#unexpected', '#dailyreels'],
+      ['#familydrama', '#storytime', '#mustwatch', '#reallife'],
+      ['#truestories', '#lifechanging', '#storyteller', '#viralstory'],
+    ];
+
+    let hash = 0;
+    const s = seed || base;
+    for (let i = 0; i < s.length; i++) {
+      hash = (hash << 5) - hash + s.charCodeAt(i);
+      hash |= 0;
+    }
+    const pool = HASHTAG_POOLS[Math.abs(hash) % HASHTAG_POOLS.length];
+    hashtags = [...new Set([...customPageTags.slice(0, 2), ...pool])].slice(0, 4);
+  }
+
+  return `${base}\n\n${hashtags.join(' ')}`.trim();
 }
 
 @Injectable()
@@ -454,17 +548,12 @@ export class ZTTeamPublisherCron {
         throw new Error('File video không tồn tại trên server');
       }
 
-      let description = reel.ai_caption || reel.wp_post_title || '';
-
-      /** Xóa tracking link cũ nếu có */
-      if (description.includes('utm_source=reel')) {
-        const parts = description.split(/(👉|🔥|📌|👇|🔗|Read more:)/);
-        if (parts.length > 1) {
-          description = parts[0].trim();
-        } else {
-          description = description.split(/\n\n.*utm_source=reel/)[0].trim();
-        }
-      }
+      let description = ztteam_formatReelCaption(
+        reel.ai_caption,
+        reel.wp_post_title,
+        page?.tags,
+        reel.id
+      );
 
       const slugify = (text: string) => {
         if (!text) return '';
@@ -481,32 +570,21 @@ export class ZTTeamPublisherCron {
       const isNone = page.link_mode === 'none';
       const isImmediate = page.link_mode === 'immediate';
 
-      if (isImmediate && page.add_link_to_caption && reel.wp_post_url) {
-        const prefixes = [
-          '👉 Discover more here:',
-          '🔥 Read the full story:',
-          '📌 Check out the details:',
-          '👇 Full article link:',
-          '🔗 Learn more at:'
-        ];
-        const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
-        description = `${prefix} ${trackingLink}\n\n${description}`;
-      }
-
+      /** ZTTeam: Tuyệt đối giữ sạch Caption Reels (không gắn URL ngoài vào caption để không bị Facebook bóp reach) */
       const response = await this.facebookService.ztteam_publishReel(
         page.fb_page_id,
         videoPath,
         description
       );
 
-      if (isImmediate && page.add_link_to_comment && reel.wp_post_url && response.id) {
+      if (isImmediate && (page.add_link_to_comment || page.add_link_to_caption) && reel.wp_post_url && response.id) {
         try {
           const commentPrefixes = [
-            '👉 Discover more here:',
-            '🔥 Read the full story:',
-            '📌 Check out the details:',
-            '👇 Full article link:',
-            '🔗 Learn more at:'
+            'Read the full story here:',
+            'Full article:',
+            'Continue reading here:',
+            'Full details:',
+            'More from this story:'
           ];
           const commentPrefix = commentPrefixes[Math.floor(Math.random() * commentPrefixes.length)];
           await this.facebookService.ztteam_publishComment(
@@ -672,50 +750,49 @@ export class ZTTeamPublisherCron {
           .replace(/\s+/g, '-').replace(/[^\w\-]+/g, '').replace(/\-\-+/g, '-').trim();
       };
 
-      const utmMedium = slugify(page?.fb_account?.name || 'account');
-      const utmCampaign = slugify(page?.name || 'page');
-      const trackingLink = image.wp_post_url ? `${image.wp_post_url}${image.wp_post_url.includes('?') ? '&' : '?'}utm_source=image&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}` : '';
-
-      const isViewThreshold = page.link_mode === 'view_threshold';
-      const isNone = page.link_mode === 'none';
-      const isImmediate = page.link_mode === 'immediate';
-
-      if (isImmediate && page.add_link_to_caption && image.wp_post_url) {
-        const prefixes = [
-          '👉 Discover more here:',
-          '🔥 Read the full story:',
-          '📌 Check out the details:',
-          '👇 Full article link:',
-          '🔗 Learn more at:'
-        ];
-        const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
-        caption = `${prefix} ${trackingLink}\n\n${caption}`;
-      }
-
-      let fbPostId: string;
-      /** ZTTeam: Nếu bài viết đã tạo Video Reel và không bắt buộc chỉ đăng ảnh, ưu tiên xuất bản Reel/Video lên Facebook */
+      let absoluteVideoPath = '';
       if (image.video_url && !forceImageOnly) {
-        let absoluteVideoPath = '';
         if (image.video_url.startsWith('/storage/')) {
           absoluteVideoPath = path.join(ztteam_getStorageRoot(), image.video_url.replace(/^\/storage\//, ''));
         } else {
           absoluteVideoPath = path.join(ztteam_getStorageRoot(), image.video_url.replace(/^[/\\]+/, ''));
         }
+      }
+      const willPublishAsReel = Boolean(absoluteVideoPath && fs.existsSync(absoluteVideoPath));
 
-        if (fs.existsSync(absoluteVideoPath)) {
-          const response = await this.facebookService.ztteam_publishReel(
-            page.fb_page_id,
-            absoluteVideoPath,
-            caption
-          );
-          fbPostId = response.id;
-        } else {
-          fbPostId = await this.facebookService.ztteam_publishPhoto(
-            page.fb_page_id,
-            absoluteImagePath,
-            caption
-          );
-        }
+      const utmSource = willPublishAsReel ? 'reel' : 'image';
+      const utmMedium = slugify(page?.fb_account?.name || 'account');
+      const utmCampaign = slugify(page?.name || 'page');
+      const trackingLink = image.wp_post_url ? `${image.wp_post_url}${image.wp_post_url.includes('?') ? '&' : '?'}utm_source=${utmSource}&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}` : '';
+
+      const isViewThreshold = page.link_mode === 'view_threshold';
+      const isNone = page.link_mode === 'none';
+      const isImmediate = page.link_mode === 'immediate';
+
+      if (willPublishAsReel) {
+        /** ZTTeam: Reels dùng caption ngắn gọn + 3-4 hashtag chuẩn Reels, tuyệt đối không nhét link ngoài vào caption */
+        caption = ztteam_formatReelCaption(image.ai_caption, image.wp_post_title, page?.tags, image.id);
+      } else if (isImmediate && page.add_link_to_caption && image.wp_post_url) {
+        const prefixes = [
+          'Read the full story here:',
+          'Full article:',
+          'Continue reading here:',
+          'Full details:',
+          'More from this story:'
+        ];
+        const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
+        caption = `${caption}\n\n${prefix} ${trackingLink}`;
+      }
+
+      let fbPostId: string;
+      /** ZTTeam: Nếu bài viết đã tạo Video Reel và không bắt buộc chỉ đăng ảnh, ưu tiên xuất bản Reel lên Facebook */
+      if (willPublishAsReel) {
+        const response = await this.facebookService.ztteam_publishReel(
+          page.fb_page_id,
+          absoluteVideoPath,
+          caption
+        );
+        fbPostId = response.id;
       } else {
         fbPostId = await this.facebookService.ztteam_publishPhoto(
           page.fb_page_id,
@@ -724,14 +801,20 @@ export class ZTTeamPublisherCron {
         );
       }
 
-      if (isImmediate && page.add_link_to_comment && image.wp_post_url && fbPostId) {
+      const shouldPostImmediateComment =
+        isImmediate &&
+        image.wp_post_url &&
+        fbPostId &&
+        (page.add_link_to_comment || (willPublishAsReel && page.add_link_to_caption));
+
+      if (shouldPostImmediateComment) {
         try {
           const commentPrefixes = [
-            '👉 Discover more here:',
-            '🔥 Read the full story:',
-            '📌 Check out the details:',
-            '👇 Full article link:',
-            '🔗 Learn more at:'
+            'Read the full story here:',
+            'Full article:',
+            'Continue reading here:',
+            'Full details:',
+            'More from this story:'
           ];
           const commentPrefix = commentPrefixes[Math.floor(Math.random() * commentPrefixes.length)];
           await this.facebookService.ztteam_publishComment(
@@ -1101,7 +1184,7 @@ export class ZTTeamPublisherCron {
             const trackingLink = img.wp_post_url
               ? `${img.wp_post_url}${img.wp_post_url.includes('?') ? '&' : '?'}utm_source=image&utm_medium=${utmMedium}&utm_campaign=${utmCampaign}`
               : '';
-            replyContent = `👉 FULL STORY HERE 👇👇👇\n${trackingLink}`;
+            replyContent = `Read the full story here:\n${trackingLink}`;
           }
 
           if (isExpired5Hours) {
@@ -1389,11 +1472,11 @@ export class ZTTeamPublisherCron {
           // Gắn vào comment
           if (targetPos === 'comment' || targetPos === 'both') {
             const commentPrefixes = [
-              '👉 Read the full story here:',
-              '🔥 Full details and story link below:',
-              '👇 Read the full episode here:',
-              '✨ Full story available here:',
-              '📌 Click to read the full story:'
+              'Read the full story here:',
+              'Full details and story link:',
+              'Read the full episode here:',
+              'Full story available here:',
+              'Continue reading the full story:'
             ];
             const prefix = commentPrefixes[Math.floor(Math.random() * commentPrefixes.length)];
             await this.facebookService.ztteam_publishComment(page.fb_page_id, postId, `${prefix} ${trackingLink}`);
@@ -1403,7 +1486,7 @@ export class ZTTeamPublisherCron {
           if (targetPos === 'caption' || targetPos === 'both') {
             const currentDesc = metric?.description || item.ai_caption || '';
             if (!currentDesc.includes(trackingLink)) {
-              const updatedDesc = `${currentDesc}\n\n👉 Full Story: ${trackingLink}`.trim();
+              const updatedDesc = `${currentDesc}\n\nFull Story: ${trackingLink}`.trim();
               await this.facebookService.ztteam_updateVideoDescription(page.fb_page_id, postId, updatedDesc);
             }
           }

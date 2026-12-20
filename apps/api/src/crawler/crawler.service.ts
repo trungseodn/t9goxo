@@ -145,8 +145,7 @@ export class ZTTeamCrawlerService {
 
     this.logger.log(`Posted to WordPress: ID=${wpResult.id}, URL=${wpResult.url}`);
 
-    /** 4. Prepare Fanpage Resource: TITLE VIẾT HOA + Part 1 Hook + Part 2 cho comment */
-    const titleUppercase = storyTitle.toUpperCase();
+    /** 4. Prepare Fanpage Resource: Organic Title + Part 1 Hook + Part 2 cho comment */
     const { part1, part2 } = this.fetcherService.ztteam_extractStoryParts(cleanContent, 900, 700);
 
     /** 5. Determine Target Fanpage (Exclusive 1 Post per Fanpage across same Source & Category) */
@@ -258,14 +257,14 @@ export class ZTTeamCrawlerService {
     let createdImageId: string | undefined = undefined;
 
     for (const targetPage of targetPages) {
-      /** Prepare Caption & First Comment based on Facebook Viral standard */
-      const captionCTA = '...FULL STORY IN THE COMMENT 👇👇👇';
-      let fanpageCaption = `${titleUppercase}\n\n${part1}\n\n${captionCTA}`;
-      if (targetPage.add_link_to_caption) {
-        fanpageCaption += `\n\n👉 Read full story here: ${wpResult.url}`;
+      /** Prepare clean organic Caption & First Comment (avoiding Meta Engagement Bait triggers) */
+      const captionCTA = 'Read how the rest of the story unfolds below.';
+      let fanpageCaption = `${storyTitle}\n\n${part1}\n\n${captionCTA}`;
+      if (targetPage.add_link_to_caption && targetPage.post_format === 'image') {
+        fanpageCaption += `\n\nRead the full story here: ${wpResult.url}`;
       }
 
-      const commentCTA = `👉 FULL STORY HERE 👇👇👇\n${wpResult.url}`;
+      const commentCTA = `Read the full story here:\n${wpResult.url}`;
       let firstCommentText: string | null = part2 ? `${part2}\n\n${commentCTA}` : commentCTA;
 
       let imgRecord = await this.prisma.ztteam_images.findFirst({
@@ -352,9 +351,9 @@ export class ZTTeamCrawlerService {
 
     /** ZTTeam: Trường hợp KHÔNG CÓ Fanpage nào hoạt động -> Lưu bài viết vào Kho Đăng Thủ Công độc lập (page_id = null) */
     if (targetPages.length === 0) {
-      const captionCTA = '...FULL STORY IN THE COMMENT 👇👇👇';
-      const fanpageCaption = `${titleUppercase}\n\n${part1}\n\n${captionCTA}`;
-      const commentCTA = `👉 FULL STORY HERE 👇👇👇\n${wpResult.url}`;
+      const captionCTA = 'Read how the rest of the story unfolds below.';
+      const fanpageCaption = `${storyTitle}\n\n${part1}\n\n${captionCTA}`;
+      const commentCTA = `Read the full story here:\n${wpResult.url}`;
       const firstCommentText = part2 ? `${part2}\n\n${commentCTA}` : commentCTA;
 
       let imgRecord = await this.prisma.ztteam_images.findFirst({
@@ -478,8 +477,8 @@ export class ZTTeamCrawlerService {
     }
 
     const primaryPage = targetPages[0];
-    const primaryCaption = `${titleUppercase}\n\n${part1}\n\n...FULL STORY IN THE COMMENT 👇👇👇` + (primaryPage?.add_link_to_caption ? `\n\n👉 Read full story here: ${wpResult.url}` : '');
-    const primaryComment = part2 ? `${part2}\n\n👉 FULL STORY HERE 👇👇👇\n${wpResult.url}` : `👉 FULL STORY HERE 👇👇👇\n${wpResult.url}`;
+    const primaryCaption = `${storyTitle}\n\n${part1}\n\nRead how the rest of the story unfolds below.` + (primaryPage?.add_link_to_caption && primaryPage?.post_format === 'image' ? `\n\nRead the full story here: ${wpResult.url}` : '');
+    const primaryComment = part2 ? `${part2}\n\nRead the full story here:\n${wpResult.url}` : `Read the full story here:\n${wpResult.url}`;
 
     return {
       success: true,

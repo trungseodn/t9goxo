@@ -345,8 +345,8 @@ export class ZTTeamRenderProcessor implements OnModuleInit {
       /** Kiểm tra xem video có audio hay không */
       const hasAudio = await exec(`ffprobe -i "${rawVideoPath}" -show_streams -select_streams a -loglevel error`).then((res: any) => res.stdout.trim().length > 0).catch(() => false);
 
-      /** Sinh màu Gradient ngẫu nhiên nổi bật (Loại bỏ màu đen và tối) */
-      const colors = ['#FF416C', '#FF4B2B', '#8E2DE2', '#4A00E0', '#f12711', '#f5af19', '#fc4a1a', '#f7b733', '#11998e', '#38ef7d'];
+      /** Sinh màu Gradient ngẫu nhiên nổi bật (Tuyệt đối không dùng màu Hồng/Tím theo quy chuẩn AGENTS.md) */
+      const colors = ['#0284c7', '#0f766e', '#11998e', '#059669', '#d97706', '#f59e0b', '#ea580c', '#1d4ed8', '#0369a1', '#b45309'];
       const randomColor = colors[Math.floor(Math.random() * colors.length)];
 
       /** Dùng sharp tạo 1 file gradient PNG Kép (Trên và Dưới) để FFmpeg overlay */
@@ -429,8 +429,8 @@ export class ZTTeamRenderProcessor implements OnModuleInit {
 
       const audioMap = hasAudio ? `-map "[a]" -c:a aac -b:a 128k` : `-an`;
 
-      /** Tối ưu tốc độ: Sử dụng preset superfast để render nhanh hơn đáng kể */
-      await exec(`ffmpeg -loglevel warning -i "${rawVideoPath}" -i "${gradPngPath}" -filter_complex "${filterComplex}" -map "[v_out]" ${audioMap} -c:v libx264 -preset superfast -crf 23 "${outputPath}" -y`);
+      /** Tối ưu tốc độ: Sử dụng preset superfast + yuv420p + movflags +faststart */
+      await exec(`ffmpeg -loglevel warning -i "${rawVideoPath}" -i "${gradPngPath}" -filter_complex "${filterComplex}" -map "[v_out]" ${audioMap} -c:v libx264 -preset superfast -crf 23 -pix_fmt yuv420p -movflags +faststart "${outputPath}" -y`);
 
       await this.ztteam_updateReel(reelId, { progress: 95 });
 

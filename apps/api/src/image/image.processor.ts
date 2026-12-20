@@ -356,7 +356,6 @@ export class ZTTeamImageProcessor implements OnModuleInit {
     /** ZTTeam: Nếu caption hoặc comment chưa chuẩn, tự động trích xuất định dạng Facebook Viral từ WordPress */
     if (!isCurrentCaptionValid || !isCurrentCommentValid) {
       const storyTitle = wpPostData?.title?.rendered || image.wp_post_title || '';
-      const titleUppercase = storyTitle.toUpperCase();
       let rawContent = '';
       if (wpPostData?.content?.rendered) {
         rawContent = wpPostData.content.rendered.replace(/<[^>]+>/g, ' ').trim();
@@ -368,12 +367,12 @@ export class ZTTeamImageProcessor implements OnModuleInit {
       const postUrl = wpPostData?.link || image.wp_post_url || '';
 
       if (!isCurrentCaptionValid) {
-        const captionCTA = '...FULL STORY IN THE COMMENT 👇👇👇';
-        finalCaption = part1 ? `${titleUppercase}\n\n${part1}\n\n${captionCTA}` : `${titleUppercase}\n\n${captionCTA}`;
+        const captionCTA = 'Read how the rest of the story unfolds below.';
+        finalCaption = part1 ? `${storyTitle}\n\n${part1}\n\n${captionCTA}` : `${storyTitle}\n\n${captionCTA}`;
       }
 
       if (!isCurrentCommentValid) {
-        const commentCTA = postUrl ? `👉 FULL STORY HERE 👇👇👇\n${postUrl}` : '👉 FULL STORY IN THE LINK';
+        const commentCTA = postUrl ? `Read the full story here:\n${postUrl}` : 'Read the full story in the link.';
         finalComment = part2 ? `${part2}\n\n${commentCTA}` : commentCTA;
       }
     }

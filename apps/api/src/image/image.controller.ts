@@ -17,6 +17,7 @@ import { ZTTeamAIService } from '../ai/ai.service';
 import { ZTTeamStoryTestService } from '../story-test/story-test.service';
 import { ZTTeamHookVideoService } from '../media/hook-video.service';
 import { ztteam_isAdminUser } from '../common/ztteam_access.util';
+import { ztteam_formatReelCaption } from '../render/publisher.cron';
 
 @Controller('image')
 export class ZTTeamImageController {
@@ -644,10 +645,11 @@ export class ZTTeamImageController {
         }
 
         if (fs.existsSync(absoluteVideoPath)) {
+          const reelDesc = ztteam_formatReelCaption(description, image.wp_post_title, image.page?.tags, image.id);
           const response = await this.facebookService.ztteam_publishReel(
             targetFbPageId,
             absoluteVideoPath,
-            description
+            reelDesc
           );
           fbPostId = response.id;
         } else {
@@ -684,10 +686,11 @@ export class ZTTeamImageController {
         }
 
         if (fs.existsSync(absoluteVideoPath)) {
+          const reelDesc = ztteam_formatReelCaption(description, image.wp_post_title, image.page?.tags, image.id);
           const response = await this.facebookService.ztteam_publishReel(
             targetFbPageId,
             absoluteVideoPath,
-            description
+            reelDesc
           );
           fbPostId = response.id;
         } else {

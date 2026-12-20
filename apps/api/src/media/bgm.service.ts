@@ -212,37 +212,23 @@ export class ZTTeamBgmService {
   }
 
   /**
-   * ZTTeam: Lấy đường dẫn file BGM tuyệt đối để render video
-   * Mặc định ngẫu nhiên (random) trong đúng 3 bản nhạc tuyển chọn:
-   * 1. kiss_of_spring.mp4
-   * 2. summit.mp4
-   * 3. to_the_top.mp4
+   * ZTTeam: Lấy đường dẫn file BGM tuyệt đối để render video.
+   * - Nếu có chỉ định cụ thể (khác 'random') và tồn tại -> dùng file đó.
+   * - Nếu không -> random ngẫu nhiên trên TOÀN BỘ thư viện storage/bgm (tránh trùng lặp audio fingerprint).
+   * - Fallback về toàn bộ file trong assets/bgm nếu storage/bgm chưa có nhạc.
    */
   ztteam_resolveBgmPath(preferredFilename?: string | null): string {
     const bgmDir = ztteam_getBgmPath();
+    const audioExts = ['.mp3', '.m4a', '.wav', '.aac', '.ogg', '.mp4'];
 
-    /** 1. Nếu có file chỉ định và tồn tại */
-    if (preferredFilename) {
+    /** 1. Nếu có file chỉ định rõ (và không phải 'random') và tồn tại */
+    if (preferredFilename && preferredFilename !== 'random') {
       const p = path.join(bgmDir, path.basename(preferredFilename));
       if (fs.existsSync(p)) return p;
     }
 
-    /** 2. Danh sách 3 file nhạc tuyển chọn mặc định */
-    const TOP_3_BGM = ['kiss_of_spring.mp4', 'summit.mp4', 'to_the_top.mp4'];
-
-    /** Kiểm tra các file khả dụng trong storage/bgm */
-    const availableTopBgm = TOP_3_BGM
-      .map(file => path.join(bgmDir, file))
-      .filter(fullPath => fs.existsSync(fullPath));
-
-    if (availableTopBgm.length > 0) {
-      const randIndex = Math.floor(Math.random() * availableTopBgm.length);
-      return availableTopBgm[randIndex];
-    }
-
-    /** 3. Fallback lấy bất kỳ file âm thanh nào trong thư mục storage/bgm */
+    /** 2. Random trên TOÀN BỘ thư viện storage/bgm để đa dạng hóa âm thanh */
     if (fs.existsSync(bgmDir)) {
-      const audioExts = ['.mp3', '.m4a', '.wav', '.aac', '.mp4'];
       const files = fs.readdirSync(bgmDir).filter(f => audioExts.includes(path.extname(f).toLowerCase()));
       if (files.length > 0) {
         const rand = files[Math.floor(Math.random() * files.length)];
@@ -250,13 +236,38 @@ export class ZTTeamBgmService {
       }
     }
 
-    /** 4. Fallback về assets/bgm nếu storage chưa có */
+    /** 3. Fallback random toàn bộ file trong assets/bgm */
     const assetsBgmDir = path.join(process.cwd(), 'assets', 'bgm');
-    for (const file of TOP_3_BGM) {
-      const assetPath = path.join(assetsBgmDir, file);
-      if (fs.existsSync(assetPath)) return assetPath;
+    if (fs.existsSync(assetsBgmDir)) {
+      const assetFiles = fs.readdirSync(assetsBgmDir).filter(f => audioExts.includes(path.extname(f).toLowerCase()));
+      if (assetFiles.length > 0) {
+        const rand = assetFiles[Math.floor(Math.random() * assetFiles.length)];
+        return path.join(assetsBgmDir, rand);
+      }
     }
 
     throw new Error('Không tìm thấy bản nhạc nền BGM nào trong hệ thống');
+  }
+
+  /**
+   * ZTTeam: Tính điểm bắt đầu (startOffset giây) ngẫu nhiên trong bản nhạc BGM
+   * Giúp mỗi video có dấu vân tay âm thanh (audio fingerprint) khác nhau, tránh bị Meta quét trùng lặp.
+   */
+  async ztteam_getRandomAudioStartOffset(audioPath: string, clipDuration: number): Promise<number> {
+    try {
+      const { stdout } = await execAsync(
+        `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${audioPath}"`,
+        { timeout: 10000 }
+      );
+      const totalDuration = parseFloat((stdout || '').trim());
+      if (Number.isFinite(totalDuration) && totalDuration > clipDuration + 4) {
+        const maxOffset = Math.max(0, totalDuration - clipDuration - 2);
+        const randomOffset = Math.random() * maxOffset;
+        return Math.round(randomOffset * 100) / 100;
+      }
+    } catch (e: any) {
+      this.logger.warn(`Could not probe BGM duration for ${audioPath}: ${e.message}`);
+    }
+    return 0;
   }
 }

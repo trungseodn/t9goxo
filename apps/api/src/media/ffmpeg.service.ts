@@ -241,7 +241,7 @@ export class ZTTeamFFmpegService {
       audioMap = '-map 3:a';
     }
 
-    const cmd = `ffmpeg -y ${inputs} -filter_complex "${filterComplex}" -map "[vout]" ${audioMap} -c:v libx264 -preset fast -crf 23 -c:a aac -b:a 128k -shortest -t ${duration} "${outputPath}"`;
+    const cmd = `ffmpeg -y ${inputs} -filter_complex "${filterComplex}" -map "[vout]" ${audioMap} -c:v libx264 -preset fast -crf 23 -pix_fmt yuv420p -movflags +faststart -c:a aac -b:a 128k -shortest -t ${duration} "${outputPath}"`;
 
     try {
       await this.ztteam_runFfmpeg(cmd, 180000);
