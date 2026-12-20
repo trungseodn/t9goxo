@@ -278,10 +278,62 @@ export class ZTTeamHookVideoService {
     private readonly eventEmitter: EventEmitter2,
   ) { }
 
+  /** ZTTeam: Hàng đợi render tuần tự toàn cục + chống render trùng cùng 1 bài (tránh chồng FFmpeg làm nghẽn CPU VPS) */
+  private static renderChain: Promise<void> = Promise.resolve();
+  private static activeRenderIds = new Set<string>();
+
   /**
-   * ZTTeam: Render video Reel 10s siêu sắc nét từ hình ảnh Hook hoặc Text Story kính mờ Frosted Glass
+   * ZTTeam: Render video Reel siêu sắc nét từ hình ảnh Hook hoặc Text Story kính mờ Frosted Glass
+   * (Chạy tuần tự từng video một, bỏ qua yêu cầu trùng lặp khi bài đang được render)
    */
   async ztteam_renderHookVideo(
+    imageId: string,
+    options?: { bgmFilename?: string; forceRegenHook?: boolean; videoEngine?: string }
+  ): Promise<{ success: boolean; videoUrl?: string; error?: string }> {
+    if (ZTTeamHookVideoService.activeRenderIds.has(imageId)) {
+      this.logger.warn(`Bài viết ${imageId} đang trong hàng đợi/đang render, bỏ qua yêu cầu trùng lặp.`);
+      return { success: false, error: 'Video đang được render, vui lòng đợi hoàn tất.' };
+    }
+    ZTTeamHookVideoService.activeRenderIds.add(imageId);
+
+    const previous = ZTTeamHookVideoService.renderChain;
+    let release!: () => void;
+    ZTTeamHookVideoService.renderChain = new Promise<void>(resolve => (release = resolve));
+
+    try {
+      await previous;
+      return await this.ztteam_renderHookVideoInternal(imageId, options);
+    } finally {
+      release();
+      ZTTeamHookVideoService.activeRenderIds.delete(imageId);
+    }
+  }
+
+  /** ZTTeam: Lệnh FFmpeg chạy trực tiếp (exec thay shell trên Linux) để timeout kill đúng tiến trình FFmpeg, không để lại tiến trình mồ côi */
+  private ztteam_runFfmpeg(cmd: string, label: string, outputFilename: string, extraInfo: string): Promise<void> {
+    const finalCmd = process.platform === 'win32' ? cmd : `exec ${cmd}`;
+    return new Promise<void>((resolve, reject) => {
+      exec(finalCmd, { maxBuffer: 1024 * 1024 * 30, timeout: 240000, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
+        if (error) {
+          const cleanStderr = (stderr || error.message || '').replace(/\r/g, '\n').trim();
+          const lines = cleanStderr
+            .split('\n')
+            .map(l => l.trim())
+            .filter(l => l.length > 0 && !l.startsWith('frame=') && !l.startsWith('ffmpeg version') && !l.startsWith('built with') && !l.startsWith('configuration:'));
+          const actualError = (error as any).killed
+            ? `FFmpeg vượt quá thời gian cho phép (240s) và đã bị dừng`
+            : lines.slice(-3).join(' | ') || error.message;
+          this.logger.error(`FFmpeg ${label} render error: ${actualError}\n${lines.slice(-15).join('\n')}`);
+          reject(new Error(actualError));
+        } else {
+          this.logger.log(`FFmpeg ${label} render completed: ${outputFilename} (${extraInfo})`);
+          resolve();
+        }
+      });
+    });
+  }
+
+  private async ztteam_renderHookVideoInternal(
     imageId: string,
     options?: { bgmFilename?: string; forceRegenHook?: boolean; videoEngine?: string }
   ): Promise<{ success: boolean; videoUrl?: string; error?: string }> {
@@ -1052,45 +1104,35 @@ export class ZTTeamHookVideoService {
 
         /**
          * Chuyển động thật trên mọi khung hình (chống thuật toán Meta đánh cờ ảnh tĩnh giả video):
-         * - Nền aura trôi mượt bằng crop không tốn CPU scale theo frame
+         * - Mỗi lớp PNG chỉ giải mã + scale + đổi pixel format ĐÚNG 1 LẦN rồi nhân bản bằng filter loop (tiết kiệm CPU tối đa)
+         * - Nền aura trôi mượt bằng crop (không scale theo từng frame)
          * - Hiện chữ theo nhịp: Hook + đoạn 1 ở 0s, các đoạn sau fade-in mượt ở 1.5s
          * - Thanh tiến trình đọc chạy mượt ở mép trên
          * - Chuẩn 30fps + yuv420p + movflags +faststart để khởi phát tức thì trên mobile
          */
+        const loopChain = `loop=loop=-1:size=1:start=0,setpts=N/30/TB,trim=duration=${duration}`;
         const filterComplex =
-          `[0:v]scale=1188:2112:flags=bilinear,crop=1080:1920:'min(108,max(0,52*(1-cos(t*PI/${duration}))))':'min(192,max(0,92*t/${duration}))'[bg];` +
-          `[1:v]format=rgba[c_intro];` +
-          `[2:v]format=rgba,fade=t=in:st=1.5:d=0.45:alpha=1[c_rest];` +
+          `[0:v]scale=1188:2112:flags=bilinear,format=yuv420p,${loopChain},` +
+          `crop=1080:1920:'min(108,max(0,52*(1-cos(t*PI/${duration}))))':'min(192,max(0,92*t/${duration}))'[bg];` +
+          `[1:v]format=yuva420p,${loopChain}[c_intro];` +
+          `[2:v]format=yuva420p,${loopChain},fade=t=in:st=1.5:d=0.45:alpha=1[c_rest];` +
           `[bg][c_intro]overlay=0:0:shortest=1[v1];` +
           `[v1][c_rest]overlay=0:0:shortest=1[v2];` +
           `color=c=${barColorHex}:s=1080x6:r=30:d=${duration}[bar];` +
-          `[v2][bar]overlay=x='round(-1080+1080*t/${duration})':y=0:shortest=1[vout];` +
+          `[v2][bar]overlay=x='round(-1080+1080*t/${duration})':y=0:shortest=1,scale=out_range=tv,format=yuv420p[vout];` +
           `[3:a]atrim=0:${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.5,afade=t=out:st=${fadeOutStart}:d=1.5,volume=${audioVol}[aout]`;
 
         const ffmpegCmd =
-          `ffmpeg -nostdin -y -threads 2 ` +
-          `-loop 1 -framerate 30 -t ${duration} -i "${bgFramePath}" ` +
-          `-loop 1 -framerate 30 -t ${duration} -i "${cardIntroPath}" ` +
-          `-loop 1 -framerate 30 -t ${duration} -i "${cardRestPath}" ` +
+          `ffmpeg -nostdin -hide_banner -loglevel error -y -threads 2 ` +
+          `-framerate 30 -i "${bgFramePath}" ` +
+          `-framerate 30 -i "${cardIntroPath}" ` +
+          `-framerate 30 -i "${cardRestPath}" ` +
           `${audioInputArgs} -i "${audioPath}" ` +
           `-filter_complex "${filterComplex}" ` +
           `-map "[vout]" -map "[aout]" -c:v libx264 -r 30 -crf 22 -preset veryfast -pix_fmt yuv420p -movflags +faststart ` +
           `-c:a aac -b:a 192k -t ${duration} -shortest "${outputVideoPath}"`;
 
-        await new Promise<void>((resolve, reject) => {
-          exec(ffmpegCmd, { maxBuffer: 1024 * 1024 * 30, timeout: 90000 }, (error, stdout, stderr) => {
-            if (error) {
-              const cleanStderr = (stderr || error.message || '').trim();
-              const lines = cleanStderr.split('\n').map(l => l.trim()).filter(l => l.length > 0 && !l.startsWith('ffmpeg version') && !l.startsWith('built with') && !l.startsWith('configuration:'));
-              const actualError = lines.slice(-3).join(' | ') || error.message;
-              this.logger.error(`FFmpeg text story render error: ${error.message}\n${cleanStderr}`);
-              reject(new Error(actualError));
-            } else {
-              this.logger.log(`FFmpeg text story render completed: ${outputFilename} (${duration}s, bgmOffset=${audioStart}s)`);
-              resolve();
-            }
-          });
-        });
+        await this.ztteam_runFfmpeg(ffmpegCmd, 'text story', outputFilename, `${duration}s, bgmOffset=${audioStart}s`);
 
         const videoUrl = `/storage/videos/${outputFilename}`;
 
@@ -1437,39 +1479,29 @@ export class ZTTeamHookVideoService {
       const fadeOutStart = (duration - 1.5).toFixed(2);
       const barColorHex = /^#[0-9a-fA-F]{6}$/.test(pal.highlightColor) ? `0x${pal.highlightColor.slice(1)}` : '0xf3c35b';
 
+      /** Giải mã ảnh nguồn + lớp card đúng 1 lần (filter loop), chỉ phần Ken Burns 1080x774 phải scale theo từng frame */
+      const loopChain = `loop=loop=-1:size=1:start=0,setpts=N/30/TB,trim=duration=${duration}`;
       const hookFilterComplex =
-        `[0:v]scale=1080:774:force_original_aspect_ratio=increase,crop=1080:774:(in_w-1080)/2:(in_h-774)/2,` +
-        `scale='1080*(1+0.10*t/${duration})':-1:eval=frame:flags=bicubic,crop=1080:774:(in_w-1080)/2:(in_h-774)/2[fg];` +
-        `color=c=#011114:s=1080x1920:r=30:d=${duration}[base];` +
+        `[0:v]scale=1080:774:force_original_aspect_ratio=increase,crop=1080:774:(in_w-1080)/2:(in_h-774)/2,format=yuv420p,${loopChain},` +
+        `scale='trunc(1080*(1+0.10*t/${duration})/2)*2':-2:eval=frame:flags=bicubic,crop=1080:774:(in_w-1080)/2:(in_h-774)/2[fg];` +
+        `[1:v]format=yuva420p,${loopChain}[card];` +
+        `color=c=#011114:s=1080x1920:r=30:d=${duration},format=yuv420p[base];` +
         `[base][fg]overlay=0:0:shortest=1[with_img];` +
-        `[with_img][1:v]overlay=0:0:shortest=1[with_card];` +
+        `[with_img][card]overlay=0:0:shortest=1[with_card];` +
         `color=c=${barColorHex}:s=1080x6:r=30:d=${duration}[bar];` +
-        `[with_card][bar]overlay=x='round(-1080+1080*t/${duration})':y=0:shortest=1[vout];` +
+        `[with_card][bar]overlay=x='round(-1080+1080*t/${duration})':y=0:shortest=1,scale=out_range=tv,format=yuv420p[vout];` +
         `[2:a]atrim=0:${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.4,afade=t=out:st=${fadeOutStart}:d=1.5,volume=${audioVol}[aout]`;
 
       const ffmpegCmd =
-        `ffmpeg -nostdin -y -threads 2 ` +
-        `-loop 1 -framerate 30 -t ${duration} -i "${sourceImagePath}" ` +
-        `-loop 1 -framerate 30 -t ${duration} -i "${overlayPngPath}" ` +
+        `ffmpeg -nostdin -hide_banner -loglevel error -y -threads 2 ` +
+        `-framerate 30 -i "${sourceImagePath}" ` +
+        `-framerate 30 -i "${overlayPngPath}" ` +
         `${audioInputArgs} -i "${audioPath}" ` +
         `-filter_complex "${hookFilterComplex}" ` +
         `-map "[vout]" -map "[aout]" -c:v libx264 -r 30 -crf 22 -preset veryfast -pix_fmt yuv420p -movflags +faststart ` +
         `-c:a aac -b:a 192k -t ${duration} -shortest "${outputVideoPath}"`;
 
-      await new Promise<void>((resolve, reject) => {
-        exec(ffmpegCmd, { maxBuffer: 1024 * 1024 * 30, timeout: 90000 }, (error, stdout, stderr) => {
-          if (error) {
-            const cleanStderr = (stderr || error.message || '').trim();
-            const lines = cleanStderr.split('\n').map(l => l.trim()).filter(l => l.length > 0 && !l.startsWith('ffmpeg version') && !l.startsWith('built with') && !l.startsWith('configuration:'));
-            const actualError = lines.slice(-3).join(' | ') || error.message;
-            this.logger.error(`FFmpeg render error: ${error.message}\n${cleanStderr}`);
-            reject(new Error(actualError));
-          } else {
-            this.logger.log(`FFmpeg render completed: ${outputFilename} (${duration}s, bgmOffset=${audioStart}s)`);
-            resolve();
-          }
-        });
-      });
+      await this.ztteam_runFfmpeg(ffmpegCmd, 'hook image', outputFilename, `${duration}s, bgmOffset=${audioStart}s`);
 
       const videoUrl = `/storage/videos/${outputFilename}`;
 
