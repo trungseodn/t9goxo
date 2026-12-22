@@ -1024,7 +1024,7 @@ export class ZTTeamFacebookService {
       link_view_threshold: (page as any).link_view_threshold !== undefined ? (page as any).link_view_threshold : 1000,
       link_target_position: (page as any).link_target_position || 'comment',
       link_fallback_hours: (page as any).link_fallback_hours !== undefined ? (page as any).link_fallback_hours : 24,
-      link_fallback_action: (page as any).link_fallback_action || 'inject',
+      link_fallback_action: (page as any).link_fallback_action || 'skip',
       schedule_mode: page.schedule_mode,
       schedule_fixed_times: page.schedule_fixed_times,
       schedule_immediate_gap_minutes: page.schedule_immediate_gap_minutes,

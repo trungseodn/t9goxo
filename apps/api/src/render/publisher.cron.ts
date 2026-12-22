@@ -61,6 +61,9 @@ export function ztteam_formatReelCaption(
       .replace(/\.\.\.\s*FULL STORY IN THE COMMENT[^\n]*/gi, '')
       .replace(/FULL STORY IN THE COMMENT[^\n]*/gi, '')
       .replace(/(👉|🔥|📌|👇|🔗)\s*(Discover more|Read the full story|Check out the details|Full article link|Learn more|Read full story)[^\n]*/gi, '')
+      .replace(/^PART\s+\d+(\s*\([^)]*\))?\s*[:\-–—]\s*/i, '')
+      .replace(/\s*[-–—|]\s*VELNEXZ\b[^\n]*/gi, '')
+      .replace(/\s+0\d{1,3}$/, '')
       .replace(/👇+/g, '')
       .replace(/\s+/g, ' ')
       .trim();
@@ -84,13 +87,14 @@ export function ztteam_formatReelCaption(
     const lines = (rawCaption || '')
       .split(/\n+/)
       .map(l => cleanText(l))
-      .filter(l => l.length > 0 && !/^#/.test(l));
+      .filter(l => l.length > 0 && !/^#/.test(l) && !/^Read how the rest of the story/i.test(l));
 
     let chosen = '';
     if (lines.length >= 2 && lines[0].length < 130) {
       const firstLine = normalizeAllCaps(lines[0]);
       const secondSentence = (lines[1].match(/[^.!?]+[.!?]+/)?.[0] || lines[1]).trim();
-      chosen = `${firstLine} ${secondSentence}`.trim();
+      const needsPunct = !/[.!?…"”]$/.test(firstLine);
+      chosen = `${firstLine}${needsPunct ? '.' : ''}\n${secondSentence}`.trim();
     } else if (lines.length > 0) {
       chosen = normalizeAllCaps(lines[0]);
     } else {
@@ -105,7 +109,7 @@ export function ztteam_formatReelCaption(
     base = chosen;
   }
 
-  /** Giữ lại hashtag sẵn có nếu bài đã có (tối đa 4), hoặc sinh 3-4 hashtag phù hợp xoay vòng */
+  /** Giữ lại hashtag sẵn có nếu bài đã có (tối đa 4), hoặc sinh 3-4 hashtag khớp chủ đề xoay vòng */
   const existingTags = (rawCaption || '').match(/#[a-zA-Z0-9_]+/g) || [];
   let hashtags: string[] = [];
 
@@ -116,13 +120,25 @@ export function ztteam_formatReelCaption(
       .map(t => '#' + String(t).replace(/[^a-zA-Z0-9]/g, '').toLowerCase())
       .filter(t => t.length > 2);
 
-    const HASHTAG_POOLS = [
-      ['#storytime', '#truestory', '#plottwist', '#reels'],
-      ['#reallifestory', '#lifelessons', '#unbelievable', '#storytelling'],
-      ['#shortstory', '#emotionalstory', '#unexpected', '#dailyreels'],
-      ['#familydrama', '#storytime', '#mustwatch', '#reallife'],
-      ['#truestories', '#lifechanging', '#storyteller', '#viralstory'],
-    ];
+    const topicText = `${fallbackTitle || ''} ${base}`;
+    const isHistoryOrMilitary =
+      /\b(war|ww2|wwii|world war|nazi|german|hitler|soviet|russian|army|soldier|admiral|carrier|cruiser|battleship|submarine|pilot|mustang|fighter|battle|tank|panzer|uss|hms|british|pearl harbor|chernobyl|vietnam|korea|bayonet|general|marines?|troops|allies|victorian|empire|19[0-9]{2}|18[0-9]{2})\b/i.test(
+        topicText
+      );
+
+    const HASHTAG_POOLS = isHistoryOrMilitary
+      ? [
+          ['#history', '#militaryhistory', '#truestory', '#ww2'],
+          ['#untoldhistory', '#historicalfacts', '#historylovers', '#reels'],
+          ['#warhistory', '#realhistory', '#didyouknow', '#storytelling'],
+          ['#historybuff', '#forgottenhistory', '#truestories', '#history'],
+        ]
+      : [
+          ['#storytime', '#truestory', '#plottwist', '#reels'],
+          ['#reallifestory', '#lifelessons', '#shortstory', '#storytelling'],
+          ['#emotionalstory', '#unexpected', '#truestories', '#storyteller'],
+          ['#familydrama', '#storytime', '#reallife', '#plottwist'],
+        ];
 
     let hash = 0;
     const s = seed || base;
@@ -1402,21 +1418,25 @@ export class ZTTeamPublisherCron {
         pageReelsMap.get(img.page.id)!.images.push(img);
       }
 
+      const fbCooldowns = await this.ztteam_loadFbCooldowns();
+
       for (const [, group] of pageReelsMap) {
         const { page, reels, images } = group;
         if (!page.page_token_encrypted || !page.fb_page_id) continue;
+
+        const isCoolingDown = Boolean(this.ztteam_getActiveCooldown(fbCooldowns, page, now));
 
         // Batch lấy metrics của các video gần nhất trên fanpage
         const recentMetrics = await this.facebookService.ztteam_getPageRecentVideoMetrics(page.fb_page_id, 100);
 
         // Xử lý từng Reel
         for (const reel of reels) {
-          await this.ztteam_processSinglePostViewThreshold(reel, page, recentMetrics, 'reel');
+          await this.ztteam_processSinglePostViewThreshold(reel, page, recentMetrics, 'reel', isCoolingDown);
         }
 
         // Xử lý từng Image Video
         for (const img of images) {
-          await this.ztteam_processSinglePostViewThreshold(img, page, recentMetrics, 'image');
+          await this.ztteam_processSinglePostViewThreshold(img, page, recentMetrics, 'image', isCoolingDown);
         }
       }
     } catch (error: any) {
@@ -1430,7 +1450,8 @@ export class ZTTeamPublisherCron {
     item: any,
     page: any,
     recentMetrics: Map<string, { views: number; description?: string }>,
-    type: 'reel' | 'image'
+    type: 'reel' | 'image',
+    isCoolingDown = false
   ) {
     try {
       const postId = item.fb_post_id;
@@ -1445,7 +1466,7 @@ export class ZTTeamPublisherCron {
       const targetThreshold = page.link_view_threshold || 1000;
       const targetPos = page.link_target_position || 'comment';
       const fallbackHours = page.link_fallback_hours !== undefined ? page.link_fallback_hours : 24;
-      const fallbackAction = page.link_fallback_action || 'inject';
+      const fallbackAction = page.link_fallback_action || 'skip';
 
       const hoursElapsed = item.posted_at ? (Date.now() - new Date(item.posted_at).getTime()) / (1000 * 60 * 60) : 0;
       const isThresholdReached = currentViews >= targetThreshold;
@@ -1463,7 +1484,7 @@ export class ZTTeamPublisherCron {
         last_views_checked_at: new Date(),
       };
 
-      if (isThresholdReached || (isFallbackTimeout && fallbackAction === 'inject')) {
+      if (!isCoolingDown && (isThresholdReached || (isFallbackTimeout && fallbackAction === 'inject'))) {
         const triggerReason = isThresholdReached
           ? `đạt ${currentViews} views (ngưỡng: ${targetThreshold})`
           : `fallback sau ${hoursElapsed.toFixed(1)}h (ngưỡng: ${fallbackHours}h)`;

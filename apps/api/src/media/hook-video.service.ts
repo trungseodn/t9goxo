@@ -560,36 +560,44 @@ export class ZTTeamHookVideoService {
           ctaColor: layout.ctaColor || fallbackTheme.ctaColor,
           verifiedColor: '#1877F2',
           ctaText: cleanCtaText,
-          /** ZTTeam: Tắt hoàn toàn tích xanh giả và nút + Follow giả để tránh Meta gắn cờ UI giả mạo / ảnh chụp màn hình */
+          /** ZTTeam: Tắt hoàn toàn tích xanh giả, nút + Follow giả, làm mờ tên và bottom pill (tránh bị UI Reels che & tránh Meta gắn cờ UI giả) */
           hasVerified: false,
           hasFollowBtn: false,
-          isCensoredName: layout.isCensoredName !== undefined ? Boolean(layout.isCensoredName) : false,
-          hasBottomPill: layout.hasBottomPill !== undefined ? Boolean(layout.hasBottomPill) : false,
+          isCensoredName: false,
+          hasBottomPill: false,
           bottomPillText: cleanPillText,
           cleanSubtitle,
         };
 
         this.logger.log(`[Text Story Reel] Fanpage "${pageName}" (Post: ${imageRecord.wp_post_id}) sử dụng template: ${theme.name}`);
 
-        const rawStory = imageRecord.ai_caption || imageRecord.wp_post_title || '';
+        const sanitizeStoryText = (input: string) =>
+          (input || '')
+            .replace(/^PART\s+\d+(\s*\([^)]*\))?\s*[:\-–—]\s*/gim, '')
+            .replace(/\s*[-–—|]\s*VELNEXZ\b[^\n]*/gi, '')
+            .replace(/\s+0\d{1,3}(?=\s*$)/gm, '')
+            .trim();
+
+        const cleanTitleForAi = sanitizeStoryText(imageRecord.wp_post_title || '') || 'Compelling Story';
+        const rawStory = sanitizeStoryText(imageRecord.ai_caption || imageRecord.wp_post_title || '');
         const storyData = await this.aiService.ztteam_generateTextStoryCardContent(
-          imageRecord.wp_post_title || 'Compelling Story',
+          cleanTitleForAi,
           rawStory
         );
 
         const wordCount = storyData.plainText.trim().split(/\s+/).length;
-        let fontSize = 47;
-        let lineHeight = 1.38;
-        let pGap = 24;
+        let fontSize = 43;
+        let lineHeight = 1.34;
+        let pGap = 20;
 
-        if (wordCount < 140) {
-          fontSize = 49;
-          lineHeight = 1.42;
-          pGap = 28;
-        } else if (wordCount > 180) {
-          fontSize = 44;
-          lineHeight = 1.35;
-          pGap = 20;
+        if (wordCount < 135) {
+          fontSize = 45;
+          lineHeight = 1.38;
+          pGap = 24;
+        } else if (wordCount > 175) {
+          fontSize = 40;
+          lineHeight = 1.30;
+          pGap = 16;
         }
 
         const htmlContent = `<!DOCTYPE html>
@@ -674,12 +682,12 @@ export class ZTTeamHookVideoService {
       pointer-events: none;
     }
 
-    /** CỤM FANPAGE HEADER NẰM TRỰC TIẾP TRÊN NỀN */
+    /** CỤM FANPAGE HEADER NẰM TRONG VÙNG AN TOÀN REELS (CHỪA TRÊN 108px, PHẢI 140px) */
     .external-header {
       position: absolute;
-      top: 68px;
-      left: 60px;
-      width: 960px;
+      top: 108px;
+      left: 48px;
+      width: 892px;
       display: flex;
       align-items: center;
       gap: 16px;
@@ -688,14 +696,14 @@ export class ZTTeamHookVideoService {
 
     .avatar-wrapper {
       position: relative;
-      width: 72px;
-      height: 72px;
+      width: 68px;
+      height: 68px;
       flex-shrink: 0;
     }
 
     .page-avatar {
-      width: 72px;
-      height: 72px;
+      width: 68px;
+      height: 68px;
       border-radius: 50%;
       border: 2px solid ${theme.ctaColor};
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.65);
@@ -703,15 +711,15 @@ export class ZTTeamHookVideoService {
     }
 
     .avatar-fallback {
-      width: 72px;
-      height: 72px;
+      width: 68px;
+      height: 68px;
       border-radius: 50%;
       border: 2px solid ${theme.ctaColor};
       background: linear-gradient(135deg, #0e3e4b 0%, #061622 100%);
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 28px;
+      font-size: 26px;
       font-weight: 800;
       color: #ffffff;
       font-family: 'Montserrat', sans-serif;
@@ -731,7 +739,7 @@ export class ZTTeamHookVideoService {
 
     .page-name-text {
       font-family: 'Montserrat', sans-serif;
-      font-size: 27px;
+      font-size: 26px;
       font-weight: 800;
       color: #ffffff;
       letter-spacing: -0.3px;
@@ -741,7 +749,7 @@ export class ZTTeamHookVideoService {
     /** TÊN FANPAGE ĐƯỢC LÀM MỜ BLUR NẾU CENSOR BẬT */
     .page-name-blurred {
       font-family: 'Montserrat', sans-serif;
-      font-size: 27px;
+      font-size: 26px;
       font-weight: 800;
       color: #ffffff;
       letter-spacing: -0.3px;
@@ -771,19 +779,22 @@ export class ZTTeamHookVideoService {
 
     .post-submeta {
       font-family: 'Montserrat', sans-serif;
-      font-size: 18px;
+      font-size: 17px;
       font-weight: 500;
       color: #94a3b8;
       letter-spacing: -0.2px;
     }
 
-    /** THẺ BÀI VIẾT KÍNH MỜ (FROSTED GLASS) CAO 1575px, ĐÁY CHỈ CHỪA ĐÚNG ~10% (190px) */
+    /** THẺ BÀI VIẾT KÍNH MỜ CHUẨN SAFE ZONE FACEBOOK REELS:
+     * - Mép phải chừa 140px (tránh cụm nút Like/Comment/Share)
+     * - Đáy kết thúc ở y=1520px, chừa 400px đáy (tránh caption & thanh audio Reels mobile)
+     */
     .glass-card-wrapper {
       position: absolute;
-      top: 165px;
-      left: 54px;
-      width: 972px;
-      height: ${theme.hasBottomPill ? '1530px' : '1560px'};
+      top: 198px;
+      left: 48px;
+      width: 892px;
+      height: 1322px;
       z-index: 10;
     }
 
@@ -793,10 +804,10 @@ export class ZTTeamHookVideoService {
       background: ${theme.cardBg};
       backdrop-filter: blur(40px);
       -webkit-backdrop-filter: blur(40px);
-      border-radius: 40px;
+      border-radius: 36px;
       border: 3px solid ${theme.cardBorder.replace(/^[0-9.]+px\s+solid\s+/, '')};
       box-shadow: ${theme.cardGlow}, inset 0 1px 2px rgba(255, 255, 255, 0.18);
-      padding: 38px 46px 26px 46px;
+      padding: 32px 40px 24px 40px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -813,11 +824,11 @@ export class ZTTeamHookVideoService {
     /** TIÊU ĐỀ MỞ MÀN CÂU CHUYỆN (THEO MÀU HOOK CỦA TỪNG TEMPLATE) */
     .story-hook {
       font-family: 'Barlow Condensed', sans-serif;
-      font-size: 58px;
+      font-size: 52px;
       font-weight: 900;
       color: ${theme.hookColor};
-      line-height: 1.22;
-      margin-bottom: 24px;
+      line-height: 1.20;
+      margin-bottom: 20px;
       letter-spacing: -0.5px;
       text-shadow: 0 0 20px ${theme.hookColor}55, 0 3px 10px rgba(0, 0, 0, 0.9);
     }
@@ -852,14 +863,14 @@ export class ZTTeamHookVideoService {
       justify-content: flex-end;
       align-items: center;
       width: 100%;
-      padding-top: 16px;
+      padding-top: 14px;
       border-top: 2px solid rgba(255, 255, 255, 0.12);
       flex-shrink: 0;
     }
 
     .cta-text {
       font-family: 'Barlow Condensed', sans-serif;
-      font-size: 36px;
+      font-size: 33px;
       font-weight: 800;
       color: ${theme.ctaColor};
       text-shadow: 0 0 18px rgba(56, 189, 248, 0.7);
@@ -960,15 +971,16 @@ export class ZTTeamHookVideoService {
         });
 
         const bgFramePath = path.join(tempDir, 'text_story_bg.png');
-        const cardIntroPath = path.join(tempDir, 'text_story_card_intro.png');
-        const cardRestPath = path.join(tempDir, 'text_story_card_rest.png');
+        const cardBeat1Path = path.join(tempDir, 'text_story_beat1.png');
+        const cardBeat2Path = path.join(tempDir, 'text_story_beat2.png');
+        const cardBeat3Path = path.join(tempDir, 'text_story_beat3.png');
         try {
           const page = await browser.newPage();
           await page.setViewport({ width: 1080, height: 1920, deviceScaleFactor: 1 });
           await page.setContent(htmlContent, { waitUntil: 'load', timeout: 30000 });
           await page.evaluateHandle('document.fonts.ready');
 
-          // BẢO ĐẢM TỰ ĐỘNG CĂN CHỈNH: 100% NỘI DUNG VÀ CTA NẰM TRỌN TRONG VIỀN TRONG CỦA CARD
+          // BẢO ĐẢM TỰ ĐỘNG CĂN CHỈNH: 100% NỘI DUNG VÀ CTA NẰM TRỌN TRONG VIỀN SAFE-ZONE CỦA CARD
           await page.evaluate(() => {
             const card = document.querySelector('.glass-card') as HTMLElement;
             const cta = document.querySelector('.cta-row') as HTMLElement;
@@ -978,28 +990,28 @@ export class ZTTeamHookVideoService {
 
             if (!card || !paragraphs.length) return;
 
-            let pFontSize = parseFloat(window.getComputedStyle(paragraphs[0]).fontSize) || 47;
-            let hookFontSize = hook ? parseFloat(window.getComputedStyle(hook).fontSize) || 58 : 58;
-            let pGap = body ? parseFloat(window.getComputedStyle(body).gap) || 24 : 24;
-            let lineHeight = 1.38;
+            let pFontSize = parseFloat(window.getComputedStyle(paragraphs[0]).fontSize) || 43;
+            let hookFontSize = hook ? parseFloat(window.getComputedStyle(hook).fontSize) || 52 : 52;
+            let pGap = body ? parseFloat(window.getComputedStyle(body).gap) || 20 : 20;
+            let lineHeight = 1.34;
 
             const isOverflowing = () => {
               if (card.scrollHeight > card.clientHeight + 1) return true;
               if (cta) {
                 const cardRect = card.getBoundingClientRect();
                 const ctaRect = cta.getBoundingClientRect();
-                if (cardRect.bottom - ctaRect.bottom < 22) return true;
+                if (cardRect.bottom - ctaRect.bottom < 18) return true;
               }
               return false;
             };
 
             let iteration = 0;
-            while (isOverflowing() && iteration < 30 && pFontSize > 32) {
+            while (isOverflowing() && iteration < 40 && pFontSize > 28) {
               iteration++;
               pFontSize -= 1;
-              if (hookFontSize > 40) hookFontSize -= 1.2;
-              if (pGap > 12) pGap -= 1;
-              lineHeight = Math.max(1.24, lineHeight - 0.01);
+              if (hookFontSize > 34) hookFontSize -= 1.2;
+              if (pGap > 10) pGap -= 1;
+              lineHeight = Math.max(1.22, lineHeight - 0.01);
 
               paragraphs.forEach(p => {
                 p.style.fontSize = `${pFontSize}px`;
@@ -1007,7 +1019,7 @@ export class ZTTeamHookVideoService {
               });
               if (hook) {
                 hook.style.fontSize = `${hookFontSize}px`;
-                hook.style.marginBottom = `${Math.max(12, pGap)}px`;
+                hook.style.marginBottom = `${Math.max(10, pGap)}px`;
               }
               if (body) {
                 body.style.gap = `${pGap}px`;
@@ -1024,7 +1036,7 @@ export class ZTTeamHookVideoService {
           });
           await page.screenshot({ path: bgFramePath, omitBackground: false, type: 'png' });
 
-          // LAYER 2: Header + Card + Hook + Đoạn 1 (hiển thị ngay từ giây 0 để tối ưu 3-second hold rate)
+          // LAYER 2 (Beat 1 - 0.0s): Header + Card + Hook + Đoạn 1 (hiển thị ngay từ giây 0 để giữ chân 3 giây đầu)
           await page.evaluate(() => {
             document.body.style.background = 'transparent';
             ['.bg-canvas', '.aura-1', '.aura-2', '.aura-3', '.noise-grid'].forEach(sel => {
@@ -1044,9 +1056,9 @@ export class ZTTeamHookVideoService {
             const pill = document.querySelector('.bottom-pill-wrapper') as HTMLElement | null;
             if (pill) pill.style.visibility = 'hidden';
           });
-          await page.screenshot({ path: cardIntroPath, omitBackground: true, type: 'png' });
+          await page.screenshot({ path: cardBeat1Path, omitBackground: true, type: 'png' });
 
-          // LAYER 3: Chỉ các đoạn còn lại + CTA (fade-in mượt mà ở giây 1.5s, không bị đè tối nền card)
+          // LAYER 3 (Beat 2 - 1.8s): Các đoạn giữa câu chuyện (slide-up + fade-in dẫn dắt qua mốc 3 giây)
           await page.evaluate(() => {
             const header = document.querySelector('.external-header') as HTMLElement | null;
             if (header) header.style.visibility = 'hidden';
@@ -1061,15 +1073,28 @@ export class ZTTeamHookVideoService {
               (card.style as any).webkitBackdropFilter = 'none';
             }
             const paragraphs = document.querySelectorAll('.story-p') as NodeListOf<HTMLElement>;
+            const totalP = paragraphs.length;
+            const beat2End = totalP <= 2 ? 1 : totalP === 3 ? 1 : Math.floor((totalP - 1) / 2) + 1;
             paragraphs.forEach((p, idx) => {
-              p.style.visibility = idx === 0 ? 'hidden' : 'visible';
+              p.style.visibility = (totalP >= 2 && idx >= 1 && idx <= beat2End) ? 'visible' : 'hidden';
+            });
+            const ctaRow = document.querySelector('.cta-row') as HTMLElement | null;
+            if (ctaRow) ctaRow.style.visibility = 'hidden';
+          });
+          await page.screenshot({ path: cardBeat2Path, omitBackground: true, type: 'png' });
+
+          // LAYER 4 (Beat 3 - 4.2s): Đoạn cao trào cuối (cliffhanger) + CTA (kéo người xem đọc hết & replay)
+          await page.evaluate(() => {
+            const paragraphs = document.querySelectorAll('.story-p') as NodeListOf<HTMLElement>;
+            const totalP = paragraphs.length;
+            const beat2End = totalP <= 2 ? 1 : totalP === 3 ? 1 : Math.floor((totalP - 1) / 2) + 1;
+            paragraphs.forEach((p, idx) => {
+              p.style.visibility = (totalP >= 3 && idx > beat2End) ? 'visible' : 'hidden';
             });
             const ctaRow = document.querySelector('.cta-row') as HTMLElement | null;
             if (ctaRow) ctaRow.style.visibility = 'visible';
-            const pill = document.querySelector('.bottom-pill-wrapper') as HTMLElement | null;
-            if (pill) pill.style.visibility = 'visible';
           });
-          await page.screenshot({ path: cardRestPath, omitBackground: true, type: 'png' });
+          await page.screenshot({ path: cardBeat3Path, omitBackground: true, type: 'png' });
         } finally {
           if (browser) {
             try { await browser.close(); } catch (_) {}
@@ -1077,8 +1102,13 @@ export class ZTTeamHookVideoService {
           }
         }
 
-        if (!fs.existsSync(bgFramePath) || !fs.existsSync(cardIntroPath) || !fs.existsSync(cardRestPath)) {
-          throw new Error('Lỗi Puppeteer: Không tạo đủ các lớp ảnh cho Text Story Reel.');
+        if (
+          !fs.existsSync(bgFramePath) ||
+          !fs.existsSync(cardBeat1Path) ||
+          !fs.existsSync(cardBeat2Path) ||
+          !fs.existsSync(cardBeat3Path)
+        ) {
+          throw new Error('Lỗi Puppeteer: Không tạo đủ 4 lớp ảnh cho Text Story Reel.');
         }
 
         /** Bỏ hardcode kiss_of_spring.mp4: nếu Page chưa chọn nhạc cố định -> random toàn bộ thư viện BGM */
@@ -1103,34 +1133,37 @@ export class ZTTeamHookVideoService {
         const barColorHex = /^#[0-9a-fA-F]{6}$/.test(theme.hlColor) ? `0x${theme.hlColor.slice(1)}` : '0xfbbf24';
 
         /**
-         * Chuyển động thật trên mọi khung hình (chống thuật toán Meta đánh cờ ảnh tĩnh giả video):
-         * - Mỗi lớp PNG chỉ giải mã + scale + đổi pixel format ĐÚNG 1 LẦN rồi nhân bản bằng filter loop (tiết kiệm CPU tối đa)
-         * - Nền aura trôi mượt bằng crop (không scale theo từng frame)
-         * - Hiện chữ theo nhịp: Hook + đoạn 1 ở 0s, các đoạn sau fade-in mượt ở 1.5s
-         * - Thanh tiến trình đọc chạy mượt ở mép trên
-         * - Chuẩn 30fps + yuv420p + movflags +faststart để khởi phát tức thì trên mobile
+         * Chuyển động thật trên mọi khung hình & chuẩn thông số Meta Reels (H.264 High L4.1, BT.709 TV, GOP 2s, 48kHz AAC):
+         * - Mỗi lớp PNG chỉ giải mã ĐÚNG 1 LẦN qua filter loop (nhẹ CPU VPS)
+         * - Nền aura trôi chéo mượt trên canvas 1240x2204
+         * - Progressive 3-Beat Reveal: Beat 1 (0s) -> Beat 2 trượt lên + fade-in (1.8s) -> Beat 3 cliffhanger + CTA (4.2s)
+         * - Thanh tiến trình đọc 8px chạy mượt ở mép trên
          */
         const loopChain = `loop=loop=-1:size=1:start=0,setpts=N/30/TB,trim=duration=${duration}`;
         const filterComplex =
-          `[0:v]scale=1188:2112:flags=bilinear,format=yuv420p,${loopChain},` +
-          `crop=1080:1920:'min(108,max(0,52*(1-cos(t*PI/${duration}))))':'min(192,max(0,92*t/${duration}))'[bg];` +
-          `[1:v]format=yuva420p,${loopChain}[c_intro];` +
-          `[2:v]format=yuva420p,${loopChain},fade=t=in:st=1.5:d=0.45:alpha=1[c_rest];` +
-          `[bg][c_intro]overlay=0:0:shortest=1[v1];` +
-          `[v1][c_rest]overlay=0:0:shortest=1[v2];` +
-          `color=c=${barColorHex}:s=1080x6:r=30:d=${duration}[bar];` +
-          `[v2][bar]overlay=x='round(-1080+1080*t/${duration})':y=0:shortest=1,scale=out_range=tv,format=yuv420p[vout];` +
-          `[3:a]atrim=0:${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.5,afade=t=out:st=${fadeOutStart}:d=1.5,volume=${audioVol}[aout]`;
+          `[0:v]scale=1240:2204:flags=bilinear,format=yuv420p,${loopChain},` +
+          `crop=1080:1920:'min(160,max(0,78*(1-cos(t*PI/${duration}))))':'min(284,max(0,140*(1-cos(t*PI*0.85/${duration}))))'[bg];` +
+          `[1:v]format=yuva420p,${loopChain}[b1];` +
+          `[2:v]format=yuva420p,${loopChain},fade=t=in:st=1.8:d=0.45:alpha=1[b2];` +
+          `[3:v]format=yuva420p,${loopChain},fade=t=in:st=4.2:d=0.50:alpha=1[b3];` +
+          `[bg][b1]overlay=0:0:shortest=1[v1];` +
+          `[v1][b2]overlay=x=0:y='if(lt(t,1.8),26,max(0,round(26*(1-(t-1.8)/0.45))))':shortest=1[v2];` +
+          `[v2][b3]overlay=x=0:y='if(lt(t,4.2),26,max(0,round(26*(1-(t-4.2)/0.50))))':shortest=1[v3];` +
+          `color=c=${barColorHex}:s=1080x8:r=30:d=${duration}[bar];` +
+          `[v3][bar]overlay=x='round(-1080+1080*t/${duration})':y=0:shortest=1,scale=out_range=tv,format=yuv420p[vout];` +
+          `[4:a]atrim=0:${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.5,afade=t=out:st=${fadeOutStart}:d=1.5,volume=${audioVol}[aout]`;
 
         const ffmpegCmd =
           `ffmpeg -nostdin -hide_banner -loglevel error -y -threads 2 ` +
           `-framerate 30 -i "${bgFramePath}" ` +
-          `-framerate 30 -i "${cardIntroPath}" ` +
-          `-framerate 30 -i "${cardRestPath}" ` +
+          `-framerate 30 -i "${cardBeat1Path}" ` +
+          `-framerate 30 -i "${cardBeat2Path}" ` +
+          `-framerate 30 -i "${cardBeat3Path}" ` +
           `${audioInputArgs} -i "${audioPath}" ` +
           `-filter_complex "${filterComplex}" ` +
-          `-map "[vout]" -map "[aout]" -c:v libx264 -r 30 -crf 22 -preset veryfast -pix_fmt yuv420p -movflags +faststart ` +
-          `-c:a aac -b:a 192k -t ${duration} -shortest "${outputVideoPath}"`;
+          `-map "[vout]" -map "[aout]" -c:v libx264 -profile:v high -level 4.1 -r 30 -g 60 -keyint_min 60 -sc_threshold 0 -crf 20 -preset veryfast ` +
+          `-pix_fmt yuv420p -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart ` +
+          `-c:a aac -b:a 192k -ar 48000 -ac 2 -t ${duration} -shortest "${outputVideoPath}"`;
 
         await this.ztteam_runFfmpeg(ffmpegCmd, 'text story', outputFilename, `${duration}s, bgmOffset=${audioStart}s`);
 
@@ -1151,8 +1184,9 @@ export class ZTTeamHookVideoService {
 
         try {
           if (fs.existsSync(bgFramePath)) fs.unlinkSync(bgFramePath);
-          if (fs.existsSync(cardIntroPath)) fs.unlinkSync(cardIntroPath);
-          if (fs.existsSync(cardRestPath)) fs.unlinkSync(cardRestPath);
+          if (fs.existsSync(cardBeat1Path)) fs.unlinkSync(cardBeat1Path);
+          if (fs.existsSync(cardBeat2Path)) fs.unlinkSync(cardBeat2Path);
+          if (fs.existsSync(cardBeat3Path)) fs.unlinkSync(cardBeat3Path);
         } catch (e) { /** Bỏ qua */ }
 
         return { success: true, videoUrl };
@@ -1498,8 +1532,9 @@ export class ZTTeamHookVideoService {
         `-framerate 30 -i "${overlayPngPath}" ` +
         `${audioInputArgs} -i "${audioPath}" ` +
         `-filter_complex "${hookFilterComplex}" ` +
-        `-map "[vout]" -map "[aout]" -c:v libx264 -r 30 -crf 22 -preset veryfast -pix_fmt yuv420p -movflags +faststart ` +
-        `-c:a aac -b:a 192k -t ${duration} -shortest "${outputVideoPath}"`;
+        `-map "[vout]" -map "[aout]" -c:v libx264 -profile:v high -level 4.1 -r 30 -g 60 -keyint_min 60 -sc_threshold 0 -crf 20 -preset veryfast ` +
+        `-pix_fmt yuv420p -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart ` +
+        `-c:a aac -b:a 192k -ar 48000 -ac 2 -t ${duration} -shortest "${outputVideoPath}"`;
 
       await this.ztteam_runFfmpeg(ffmpegCmd, 'hook image', outputFilename, `${duration}s, bgmOffset=${audioStart}s`);
 
