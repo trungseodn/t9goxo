@@ -101,13 +101,27 @@ export function ztteam_formatReelCaption(
       chosen = normalizeAllCaps(base);
     }
 
-    if (chosen.length > 220) {
-      const cut = chosen.slice(0, 215);
+    if (chosen.length > 175) {
+      const cut = chosen.slice(0, 170);
       const lastBreak = Math.max(cut.lastIndexOf('.'), cut.lastIndexOf('!'), cut.lastIndexOf('?'), cut.lastIndexOf(' '));
-      chosen = (lastBreak > 80 ? cut.slice(0, lastBreak) : cut).trim().replace(/[,;:\-]+$/, '') + '...';
+      chosen = (lastBreak > 70 ? cut.slice(0, lastBreak) : cut).trim().replace(/[,;:\-]+$/, '') + '...';
     }
     base = chosen;
   }
+
+  const topicText = `${fallbackTitle || ''} ${base}`;
+  const isHistoryOrMilitary =
+    /\b(war|ww2|wwii|world war|nazi|german|hitler|soviet|russian|army|soldier|admiral|carrier|cruiser|battleship|submarine|pilot|mustang|fighter|battle|tank|panzer|uss|hms|british|pearl harbor|chernobyl|vietnam|korea|bayonet|general|marines?|troops|allies|victorian|empire|raf|torpedo|division|19[0-9]{2}|18[0-9]{2})\b/i.test(
+      topicText
+    );
+
+  let hash = 0;
+  const s = seed || base;
+  for (let i = 0; i < s.length; i++) {
+    hash = (hash << 5) - hash + s.charCodeAt(i);
+    hash |= 0;
+  }
+  const absHash = Math.abs(hash);
 
   /** Giữ lại hashtag sẵn có nếu bài đã có (tối đa 4), hoặc sinh 3-4 hashtag khớp chủ đề xoay vòng */
   const existingTags = (rawCaption || '').match(/#[a-zA-Z0-9_]+/g) || [];
@@ -119,12 +133,6 @@ export function ztteam_formatReelCaption(
     const customPageTags = (pageTags || [])
       .map(t => '#' + String(t).replace(/[^a-zA-Z0-9]/g, '').toLowerCase())
       .filter(t => t.length > 2);
-
-    const topicText = `${fallbackTitle || ''} ${base}`;
-    const isHistoryOrMilitary =
-      /\b(war|ww2|wwii|world war|nazi|german|hitler|soviet|russian|army|soldier|admiral|carrier|cruiser|battleship|submarine|pilot|mustang|fighter|battle|tank|panzer|uss|hms|british|pearl harbor|chernobyl|vietnam|korea|bayonet|general|marines?|troops|allies|victorian|empire|19[0-9]{2}|18[0-9]{2})\b/i.test(
-        topicText
-      );
 
     const HASHTAG_POOLS = isHistoryOrMilitary
       ? [
@@ -140,17 +148,37 @@ export function ztteam_formatReelCaption(
           ['#familydrama', '#storytime', '#reallife', '#plottwist'],
         ];
 
-    let hash = 0;
-    const s = seed || base;
-    for (let i = 0; i < s.length; i++) {
-      hash = (hash << 5) - hash + s.charCodeAt(i);
-      hash |= 0;
-    }
-    const pool = HASHTAG_POOLS[Math.abs(hash) % HASHTAG_POOLS.length];
+    const pool = HASHTAG_POOLS[absHash % HASHTAG_POOLS.length];
     hashtags = [...new Set([...customPageTags.slice(0, 2), ...pool])].slice(0, 4);
   }
 
-  return `${base}\n\n${hashtags.join(' ')}`.trim();
+  /** ZTTeam: Câu hỏi thảo luận tự nhiên (tuyệt đối không engagement-bait) giúp kích thích 2-5 like/comment đầu tiên thoát vòng test 200-350 view */
+  const DISCUSSION_QUESTIONS = isHistoryOrMilitary
+    ? [
+        'Did you know this story from history before today?',
+        'Was that call pure brilliance or sheer luck?',
+        'Why do you think this chapter of history is rarely talked about?',
+        'How would you have handled that decision under pressure?',
+        'Have you ever heard this untold story before?',
+        'Which detail in this story surprised you the most?',
+        'Would you have risked everything on that single move?',
+        'Does this change how you look at that era?',
+      ]
+    : [
+        'Would you have stayed quiet, or spoken up right on the spot?',
+        'Do you think they handled this the right way, or went too far?',
+        'What would you have done if you were in their shoes?',
+        'Was this reaction justified, or would you have handled it differently?',
+        'Would you have walked away, or stood your ground?',
+        'Who do you think was really in the wrong here?',
+        'At what point is enough truly enough in a situation like this?',
+        'If this happened to someone in your family, what would you tell them?',
+        'Honest take — would you have forgiven them after this?',
+        'What part of this story caught you off guard the most?',
+      ];
+  const discussionQ = DISCUSSION_QUESTIONS[(absHash >> 3) % DISCUSSION_QUESTIONS.length];
+
+  return `${base}\n\n${discussionQ}\n\n${hashtags.join(' ')}`.trim();
 }
 
 @Injectable()

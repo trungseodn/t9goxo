@@ -92,7 +92,7 @@ export class ZTTeamRenderCron implements OnApplicationBootstrap {
         include: { page: true },
         /** FIFO giống publisher.cron (đăng bài cũ nhất trước) -> render bài cũ trước để kịp có video khi tới lượt đăng */
         orderBy: { created_at: 'asc' },
-        take: 2,
+        take: 3,
       });
 
       if (pendingImages.length === 0) return;

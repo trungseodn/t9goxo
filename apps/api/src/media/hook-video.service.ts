@@ -525,10 +525,10 @@ export class ZTTeamHookVideoService {
           'Featured Story',
         ];
         const SOFT_CTAS = [
-          'Continue Reading...',
           'The twist unfolds next...',
-          'Read how it ended...',
-          'Part 2 continues below...',
+          'Wait until you hear what came next...',
+          'The truth changed everything...',
+          'What happened next stunned everyone...',
         ];
         const postHashIdx = Math.abs(
           String(imageRecord.id || Date.now())
@@ -537,11 +537,11 @@ export class ZTTeamHookVideoService {
         );
         const cleanSubtitle = ORGANIC_SUBTITLES[postHashIdx % ORGANIC_SUBTITLES.length];
         const rawPillText = String(layout.bottomPillText || '');
-        const cleanPillText = !rawPillText || /comment|👇|yes/i.test(rawPillText)
+        const cleanPillText = !rawPillText || /comment|👇|yes|part 2/i.test(rawPillText)
           ? SOFT_CTAS[postHashIdx % SOFT_CTAS.length]
           : rawPillText;
         const rawCtaText = String(layout.ctaText || '');
-        const cleanCtaText = !rawCtaText || /comment|👇|yes/i.test(rawCtaText)
+        const cleanCtaText = !rawCtaText || /comment|👇|yes|part 2/i.test(rawCtaText)
           ? SOFT_CTAS[postHashIdx % SOFT_CTAS.length]
           : rawCtaText;
 
@@ -586,18 +586,18 @@ export class ZTTeamHookVideoService {
         );
 
         const wordCount = storyData.plainText.trim().split(/\s+/).length;
-        let fontSize = 43;
-        let lineHeight = 1.34;
-        let pGap = 20;
+        let fontSize = 46;
+        let lineHeight = 1.36;
+        let pGap = 24;
 
-        if (wordCount < 135) {
-          fontSize = 45;
+        if (wordCount <= 118) {
+          fontSize = 49;
           lineHeight = 1.38;
-          pGap = 24;
-        } else if (wordCount > 175) {
-          fontSize = 40;
-          lineHeight = 1.30;
-          pGap = 16;
+          pGap = 28;
+        } else if (wordCount > 148) {
+          fontSize = 41;
+          lineHeight = 1.31;
+          pGap = 17;
         }
 
         const htmlContent = `<!DOCTYPE html>
@@ -824,11 +824,11 @@ export class ZTTeamHookVideoService {
     /** TIÊU ĐỀ MỞ MÀN CÂU CHUYỆN (THEO MÀU HOOK CỦA TỪNG TEMPLATE) */
     .story-hook {
       font-family: 'Barlow Condensed', sans-serif;
-      font-size: 52px;
+      font-size: 55px;
       font-weight: 900;
       color: ${theme.hookColor};
-      line-height: 1.20;
-      margin-bottom: 20px;
+      line-height: 1.18;
+      margin-bottom: 22px;
       letter-spacing: -0.5px;
       text-shadow: 0 0 20px ${theme.hookColor}55, 0 3px 10px rgba(0, 0, 0, 0.9);
     }
@@ -1124,19 +1124,19 @@ export class ZTTeamHookVideoService {
         const outputFilename = `text_story_reel_${imageId}_${timestamp}.mp4`;
         const outputVideoPath = path.join(videosDir, outputFilename);
 
-        /** Random thời lượng tự nhiên 11.5s - 14.5s + random điểm cắt nhạc + slight volume variation để mỗi video có fingerprint riêng */
-        const duration = Number((11.5 + Math.random() * 3.0).toFixed(1));
+        /** ZTTeam Short-Loop Engine: thời lượng 6.8s - 8.4s giúp người đọc 8-12s tự đạt >100% completion + 1-2 vòng replay thoát ngưỡng test 200-350 view */
+        const duration = Number((6.8 + Math.random() * 1.6).toFixed(1));
         const audioStart = await this.bgmService.ztteam_getRandomAudioStartOffset(audioPath, duration);
         const audioVol = Number((0.80 + Math.random() * 0.12).toFixed(2));
         const audioInputArgs = audioStart > 0 ? `-ss ${audioStart} -t ${duration}` : `-stream_loop -1 -t ${duration}`;
-        const fadeOutStart = (duration - 1.5).toFixed(2);
+        const fadeOutStart = (duration - 0.8).toFixed(2);
         const barColorHex = /^#[0-9a-fA-F]{6}$/.test(theme.hlColor) ? `0x${theme.hlColor.slice(1)}` : '0xfbbf24';
 
         /**
          * Chuyển động thật trên mọi khung hình & chuẩn thông số Meta Reels (H.264 High L4.1, BT.709 TV, GOP 2s, 48kHz AAC):
          * - Mỗi lớp PNG chỉ giải mã ĐÚNG 1 LẦN qua filter loop (nhẹ CPU VPS)
          * - Nền aura trôi chéo mượt trên canvas 1240x2204
-         * - Progressive 3-Beat Reveal: Beat 1 (0s) -> Beat 2 trượt lên + fade-in (1.8s) -> Beat 3 cliffhanger + CTA (4.2s)
+         * - Rapid 3-Beat Reveal: Beat 1 (0s) -> Beat 2 trượt lên + fade-in (0.85s) -> Beat 3 cliffhanger + CTA (1.85s) -> đủ chữ từ 2.25s
          * - Thanh tiến trình đọc 8px chạy mượt ở mép trên
          */
         const loopChain = `loop=loop=-1:size=1:start=0,setpts=N/30/TB,trim=duration=${duration}`;
@@ -1144,14 +1144,14 @@ export class ZTTeamHookVideoService {
           `[0:v]scale=1240:2204:flags=bilinear,format=yuv420p,${loopChain},` +
           `crop=1080:1920:'min(160,max(0,78*(1-cos(t*PI/${duration}))))':'min(284,max(0,140*(1-cos(t*PI*0.85/${duration}))))'[bg];` +
           `[1:v]format=yuva420p,${loopChain}[b1];` +
-          `[2:v]format=yuva420p,${loopChain},fade=t=in:st=1.8:d=0.45:alpha=1[b2];` +
-          `[3:v]format=yuva420p,${loopChain},fade=t=in:st=4.2:d=0.50:alpha=1[b3];` +
+          `[2:v]format=yuva420p,${loopChain},fade=t=in:st=0.85:d=0.35:alpha=1[b2];` +
+          `[3:v]format=yuva420p,${loopChain},fade=t=in:st=1.85:d=0.40:alpha=1[b3];` +
           `[bg][b1]overlay=0:0:shortest=1[v1];` +
-          `[v1][b2]overlay=x=0:y='if(lt(t,1.8),26,max(0,round(26*(1-(t-1.8)/0.45))))':shortest=1[v2];` +
-          `[v2][b3]overlay=x=0:y='if(lt(t,4.2),26,max(0,round(26*(1-(t-4.2)/0.50))))':shortest=1[v3];` +
+          `[v1][b2]overlay=x=0:y='if(lt(t,0.85),22,max(0,round(22*(1-(t-0.85)/0.35))))':shortest=1[v2];` +
+          `[v2][b3]overlay=x=0:y='if(lt(t,1.85),22,max(0,round(22*(1-(t-1.85)/0.40))))':shortest=1[v3];` +
           `color=c=${barColorHex}:s=1080x8:r=30:d=${duration}[bar];` +
           `[v3][bar]overlay=x='round(-1080+1080*t/${duration})':y=0:shortest=1,scale=out_range=tv,format=yuv420p[vout];` +
-          `[4:a]atrim=0:${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.5,afade=t=out:st=${fadeOutStart}:d=1.5,volume=${audioVol}[aout]`;
+          `[4:a]atrim=0:${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.35,afade=t=out:st=${fadeOutStart}:d=0.8,volume=${audioVol}[aout]`;
 
         const ffmpegCmd =
           `ffmpeg -nostdin -hide_banner -loglevel error -y -threads 2 ` +
@@ -1506,11 +1506,11 @@ export class ZTTeamHookVideoService {
       const timestamp = Date.now();
       const outputFilename = `hook_reel_${imageId}_${timestamp}.mp4`;
       const outputVideoPath = path.join(videosDir, outputFilename);
-      const duration = Number((11.5 + Math.random() * 3.0).toFixed(1));
+      const duration = Number((7.2 + Math.random() * 1.8).toFixed(1));
       const audioStart = await this.bgmService.ztteam_getRandomAudioStartOffset(audioPath, duration);
       const audioVol = Number((0.82 + Math.random() * 0.12).toFixed(2));
       const audioInputArgs = audioStart > 0 ? `-ss ${audioStart} -t ${duration}` : `-stream_loop -1 -t ${duration}`;
-      const fadeOutStart = (duration - 1.5).toFixed(2);
+      const fadeOutStart = (duration - 0.8).toFixed(2);
       const barColorHex = /^#[0-9a-fA-F]{6}$/.test(pal.highlightColor) ? `0x${pal.highlightColor.slice(1)}` : '0xf3c35b';
 
       /** Giải mã ảnh nguồn + lớp card đúng 1 lần (filter loop), chỉ phần Ken Burns 1080x774 phải scale theo từng frame */
@@ -1524,7 +1524,7 @@ export class ZTTeamHookVideoService {
         `[with_img][card]overlay=0:0:shortest=1[with_card];` +
         `color=c=${barColorHex}:s=1080x6:r=30:d=${duration}[bar];` +
         `[with_card][bar]overlay=x='round(-1080+1080*t/${duration})':y=0:shortest=1,scale=out_range=tv,format=yuv420p[vout];` +
-        `[2:a]atrim=0:${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.4,afade=t=out:st=${fadeOutStart}:d=1.5,volume=${audioVol}[aout]`;
+        `[2:a]atrim=0:${duration},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.35,afade=t=out:st=${fadeOutStart}:d=0.8,volume=${audioVol}[aout]`;
 
       const ffmpegCmd =
         `ffmpeg -nostdin -hide_banner -loglevel error -y -threads 2 ` +

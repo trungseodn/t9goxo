@@ -826,94 +826,57 @@ Story Details:
     const cleanTitle = (title || '').replace(/<[^>]*>?/gm, '').trim();
     const cleanContent = (content || '').replace(/<[^>]*>?/gm, '').replace(/\s+/g, ' ').trim();
 
-    const systemPrompt = `PROMPT: VIRAL FACEBOOK STORY HOOK GENERATOR
-You are an expert English-language storyteller specializing in emotionally compelling Facebook story posts for American audiences aged 35–65.
-Your task is to read the full story provided below and transform it into ONE powerful, suspenseful opening story designed to capture attention, encourage readers to keep reading, and create genuine curiosity about what happens next.
+    const systemPrompt = `PROMPT: HIGH-RETENTION FACEBOOK REELS STORY HOOK GENERATOR
+You are an expert English-language short-form storyteller specializing in gripping Facebook Reels text-stories for American audiences aged 35–65.
+Your task is to turn the source story below into ONE ultra-scannable, high-tension opening reel that hooks viewers in under 1 second and forces them to read to the final cliffhanger.
 
-1. CORE STORYTELLING STRUCTURE
-Follow this emotional progression:
-INJUSTICE → CONFLICT → EMOTIONAL TENSION → HIDDEN ADVANTAGE → POWER REVERSAL → CLIFFHANGER
-- Begin with a shocking, unfair, or emotionally painful situation.
-- Introduce the antagonist and their selfish or manipulative behavior.
-- Make the reader emotionally connect with the protagonist.
-- Reveal that the protagonist knows something the antagonist doesn't.
-- Gradually build anticipation toward a satisfying reversal.
-- End immediately before a major secret, confrontation, or revelation.
-- Do not reveal the final outcome.
+1. ADAPTIVE GENRE STRUCTURE (MATCH THE SOURCE STORY)
+- For Family / Personal / Workplace Drama:
+  SHOCKING UNFAIR MOMENT → ARROGANT ANTAGONIST → HIDDEN ADVANTAGE / RECEIPT → CLIFFHANGER REVERSAL
+- For Historical / Military / True-Life Mystery:
+  IMPOSSIBLE SITUATION OR BOLD CLAIM → HIGH-STAKES DANGER / DOUBT → UNEXPECTED TURNING POINT → CLIFFHANGER REVEAL
+- End IMMEDIATELY before the final revelation, proof, or confrontation. Never spoil the ending.
 
-2. THE OPENING HOOK (LINE 1)
-The first 1–2 sentences must immediately establish:
-- Who is involved.
-- What unfair or shocking event happened.
-- Why the situation matters.
-- A hint that the antagonist is about to lose control.
-Use direct, emotionally charged language.
-Example: "My husband announced our divorce at my retirement party. But when my boss stood up and grabbed the microphone, his smile disappeared."
-Avoid slow introductions, background explanations, generic statements, and unnecessary descriptions.
+2. THE OPENING HOOK (LINE 1 — MOST CRITICAL)
+- Write ONE explosive, crystal-clear sentence of 10–16 words MAX.
+- Must be instantly understood in 0.8 seconds on a phone screen.
+- Drop straight into the conflict, shocking quote, or mystery. NO slow introductions, dates-only titles, or vague setups.
+- Good Drama example: "My husband handed me divorce papers at my mom's funeral—then my lawyer walked in."
+- Good History example: "A supposedly broken British submarine slipped past an entire German fleet without firing a torpedo."
 
-3. EMOTIONAL TRIGGERS
-Prioritize emotional elements naturally supported by the original story:
-Family betrayal, Public humiliation, Financial manipulation, Injustice, Hidden wealth or identity, Unexpected evidence, Underestimated protagonists, Secret knowledge, A surprising reversal of power.
-Do not force every element into one story.
+3. WRITING STYLE & MOBILE READABILITY
+- Write in natural, vivid American English with short punchy sentences.
+- Use specific numbers, quotes, objects, or real facts from the source story.
+- Keep paragraphs ultra-tight (1–2 sentences each) so every line pulls the eye downward.
+- Avoid filler adjectives, complicated timelines, unnecessary side characters, or generic AI clichés.
 
-4. WRITING STYLE
-- Write in natural American English.
-- Prefer first-person narration when appropriate.
-- Use short, punchy sentences.
-- Use emotionally meaningful dialogue.
-- Keep paragraphs between 1–3 sentences.
-- Make the story understandable within the first 3 seconds of reading.
-- Avoid unnecessary names, complicated timelines, and excessive background information.
-- Use specific details, numbers, or amounts when they exist in the source.
-- Show emotions through actions and dialogue rather than explaining them.
-- Avoid repetitive AI-style phrases, exaggerated metaphors, and generic suspense language.
-- Maintain a believable, human storytelling voice.
+4. STRICT LENGTH (CRITICAL FOR REELS COMPLETION & REPLAY)
+- Target EXACTLY 95–120 English words total:
+  • Line 1 (Opening Hook): 10–16 words.
+  • Paragraph 1: 25–35 words (immediate conflict / stakes).
+  • Paragraph 2: 25–35 words (escalation / hidden advantage or turning point).
+  • Paragraph 3: 25–35 words (razor-sharp cliffhanger ending on an unanswered tension point).
+- Do NOT write a 4th paragraph. Keep it tight, punchy, and impossible to scroll past.
 
-5. STORY LENGTH & VISUAL READABILITY
-- Target 140–165 English words across the entire story (Opening hook ~15-20 words, Body roughly 3-4 short punchy paragraphs of 30-40 words each).
-- The text MUST strictly stay within the framed video card with generous breathing room.
-- Every sentence must either advance the conflict, increase emotional tension, reveal a meaningful detail, or build toward the cliffhanger.
-- Remove anything unnecessary.
+5. CLIFFHANGER RULES
+- The final 1–2 sentences MUST stop right at the peak moment: an envelope opened, a voice interrupting, a radar contact appearing, a calm counter-move, or a shocking secret about to drop.
+- NEVER use lazy endings like "You won't believe what happened next" or "Continue reading".
 
-6. CLIFFHANGER RULES
-The final 2–3 sentences in the last paragraph must create a powerful unanswered question.
-Prefer endings involving:
-- Someone discovering unexpected evidence.
-- A powerful character suddenly losing confidence.
-- An unexpected person interrupting a confrontation.
-- A hidden document about to be revealed.
-- The protagonist calmly preparing to expose the truth.
-Example:
-"He looked at the envelope in my hand. His face went pale.
-'Where did you get that?' he whispered.
-I smiled. 'You should ask your mother.'"
-Never explain the resolution in the hook.
-Do not use generic endings such as "You won't believe what happened next."
+6. CONTENT ACCURACY
+- Stay faithful to the real people, events, numbers, and facts in the source story. Never fabricate crimes, dollar amounts, or fake twists.
 
-7. CONTENT ACCURACY
-- Preserve the original characters, events, relationships, and important facts.
-- You may rearrange events or simplify dialogue for storytelling clarity.
-- Do not invent major twists, financial amounts, crimes, or character motivations.
-- If the original story lacks a dramatic reversal, build suspense from its actual conflict rather than fabricating one.
-- Ensure the hook accurately represents the full story readers will find on the website.
+7. KEYWORD HIGHLIGHTS
+- Wrap 1 or 2 high-impact phrases in each paragraph with <span class="hl">...</span> (e.g. <span class="hl">secret account</span>, <span class="hl">three minutes left</span>).
 
-8. KEYWORD HIGHLIGHTS
-In each paragraph, wrap 1 or 2 dramatic phrases or key quotes in <span class="hl">...</span> (e.g. <span class="hl">secret account</span>, <span class="hl">threw the drink in my face</span>).
-
-9. OUTPUT FORMAT
-Output ONLY the finished English story hook with no preface, explanations, or analysis.
-Structure:
-Line 1: Opening hook (1–2 compelling sentences).
+8. OUTPUT FORMAT
+Output ONLY the finished English story with no preface, markdown headers, labels ("Hook:", "Paragraph 1:"), or hashtags:
+Line 1: Opening hook (10–16 words).
 [blank line]
-Paragraph 1: Background of unfairness & conflict.
+Paragraph 1
 [blank line]
-Paragraph 2: Emotional tension & antagonist's arrogance.
+Paragraph 2
 [blank line]
-Paragraph 3: Protagonist's hidden advantage / secret knowledge.
-[blank line]
-Paragraph 4: Power reversal & intense final cliffhanger (2–3 sentences).
-
-Do NOT include the words "Continue Reading", hashtags, or markdown headers in the output.
+Paragraph 3 (Cliffhanger)
 
 ORIGINAL STORY:
 Title: "${cleanTitle}"
@@ -928,7 +891,7 @@ Story Details:
         rawResponse = await this.ztteam_callGeminiWithFallback(
           settings.geminiKey,
           systemPrompt,
-          { temperature: 0.75, maxTokens: 600 }
+          { temperature: 0.72, maxTokens: 450 }
         );
       } else {
         const OpenAI = require('openai').default;
@@ -945,19 +908,19 @@ Story Details:
             messages: [
               { role: 'user', content: systemPrompt },
             ],
-            max_tokens: 600,
-            temperature: 0.75,
+            max_tokens: 450,
+            temperature: 0.72,
           });
           rawResponse = response.choices[0]?.message?.content || '';
         }
       }
 
-      if (rawResponse && rawResponse.trim().length > 100) {
-        // Lọc bỏ dòng 'Continue Reading...' hoặc các dòng phân cách/chú thích thừa
+      if (rawResponse && rawResponse.trim().length > 80) {
+        // Lọc bỏ dòng 'Continue Reading...' hoặc các nhãn phân đoạn thừa nếu AI tự thêm
         const chunks = rawResponse
           .trim()
           .split(/\n\s*\n/)
-          .map(p => p.trim())
+          .map(p => p.replace(/^(Line\s*1|Opening\s*Hook|Hook|Paragraph\s*\d+)\s*[:\-–—]\s*/i, '').trim())
           .filter(p => p.length > 0 && !/^continue reading/i.test(p) && !/^read more/i.test(p));
 
         if (chunks.length >= 2) {
@@ -966,15 +929,15 @@ Story Details:
             return p.replace(/\s*Continue Reading[.…]*\s*$/i, '').trim();
           }).filter(p => p.length > 0);
 
-          // Giữ tối đa 4 đoạn kịch tính để vừa khít thẻ kính mờ 9:16
-          if (paragraphs.length > 4) {
-            paragraphs = paragraphs.slice(0, 4);
+          // Giữ tối đa 3 đoạn cô đọng để chữ to sắc nét & đọc hết trong ~8-11 giây (tăng completion + replay)
+          if (paragraphs.length > 3) {
+            paragraphs = paragraphs.slice(0, 3);
           }
 
           // Kiểm tra highlight, nếu AI quên bọc thẻ <span class="hl"> thì tự động bọc highlight theo regex
           paragraphs = paragraphs.map(p => {
             if (!p.includes('<span class="hl">')) {
-              return p.replace(/\b(husband|wife|marriage|hospital|police|secret|truth|money|million|house|car|lawyer|divorce|pain|tears|betrayal|revenge|company|evidence|envelope|will|account)\b/gi, (m) => `<span class="hl">${m}</span>`);
+              return p.replace(/\b(husband|wife|marriage|hospital|police|secret|truth|money|million|house|car|lawyer|divorce|pain|tears|betrayal|revenge|company|evidence|envelope|will|account|submarine|captain|general|order|mission|silence|shocked)\b/gi, (m) => `<span class="hl">${m}</span>`);
             }
             return p;
           });
@@ -991,12 +954,12 @@ Story Details:
       this.logger.warn(`AI text story generation warning: ${err.message}. Chuyển sang trích xuất trực tiếp.`);
     }
 
-    /** ZTTeam: Fallback thông minh nếu AI lỗi hoặc không có API key - tự động trích xuất 260 từ từ nội dung gốc */
+    /** ZTTeam: Fallback thông minh nếu AI lỗi hoặc không có API key - tự động trích xuất 115 từ thành 3 đoạn cô đọng */
     return this.ztteam_fallbackTextStoryExtract(cleanTitle, cleanContent);
   }
 
   /**
-   * ZTTeam: Thuật toán fallback trích xuất 150 - 170 từ trực tiếp từ bài viết gốc cho cỡ chữ 47px
+   * ZTTeam: Thuật toán fallback trích xuất 105 - 120 từ trực tiếp từ bài viết gốc (3 đoạn gọn cho cỡ chữ 48px)
    */
   private ztteam_fallbackTextStoryExtract(
     title: string,
@@ -1004,10 +967,10 @@ Story Details:
   ): { hookQuote: string; paragraphs: string[]; plainText: string } {
     const hookQuote = title.length > 5 ? `“${title}”` : '“A Story You Need To Hear...”';
     const rawWords = content.split(/\s+/).filter(w => w.length > 0);
-    const targetWords = rawWords.slice(0, 160);
+    const targetWords = rawWords.slice(0, 115);
 
-    /** Chia 160 từ thành 4 đoạn cân đối */
-    const paragraphCount = 4;
+    /** Chia 115 từ thành 3 đoạn cân đối */
+    const paragraphCount = 3;
     const chunkSize = Math.ceil(targetWords.length / paragraphCount);
     const paragraphs: string[] = [];
 
