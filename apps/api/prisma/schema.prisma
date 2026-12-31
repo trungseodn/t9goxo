@@ -133,6 +133,10 @@ model ztteam_pages {
   images                    ztteam_images[]
   image_history             ztteam_image_history[]
   youtube_settings          ztteam_page_youtube_settings?
+
+  @@index([fb_account_id], map: "idx_ztteam_pages_fb_account_id")
+  @@index([fb_page_id], map: "idx_ztteam_pages_fb_page_id")
+  @@index([branding_status], map: "idx_ztteam_pages_branding_status")
 }
 
 model ztteam_page_sources {
@@ -144,6 +148,8 @@ model ztteam_page_sources {
   is_active          Boolean  @default(true)
   
   page               ztteam_pages @relation(fields: [page_id], references: [id], onDelete: Cascade)
+
+  @@index([page_id, is_active], map: "idx_ztteam_page_sources_page_active")
 }
 
 model ztteam_target_sites {
@@ -187,6 +193,7 @@ model ztteam_crawl_history {
   source          ztteam_crawl_sources @relation(fields: [source_id], references: [id], onDelete: Cascade)
 
   @@unique([source_id, url])
+  @@index([source_id, created_at(sort: Desc)], map: "idx_ztteam_crawl_history_source_created")
 }
 
 model ztteam_templates {
@@ -237,6 +244,10 @@ model ztteam_reels {
   updated_at      DateTime  @updatedAt
 
   page            ztteam_pages? @relation(fields: [page_id], references: [id], onDelete: Cascade)
+
+  @@index([page_id, is_posted, status], map: "idx_ztteam_reels_page_posted_status")
+  @@index([page_id, status, updated_at(sort: Desc)], map: "idx_ztteam_reels_page_status_updated")
+  @@index([page_id, status, is_posted, created_at], map: "idx_ztteam_reels_page_status_posted_created")
 }
 
 model ztteam_settings {
@@ -293,6 +304,12 @@ model ztteam_images {
   updated_at      DateTime  @updatedAt
 
   page            ztteam_pages? @relation(fields: [page_id], references: [id], onDelete: Cascade)
+
+  @@index([page_id, is_posted, status], map: "idx_ztteam_images_page_posted_status")
+  @@index([page_id, is_posted, posted_at(sort: Desc)], map: "idx_ztteam_images_page_posted_at")
+  @@index([page_id, status, updated_at(sort: Desc)], map: "idx_ztteam_images_page_status_updated")
+  @@index([status, updated_at(sort: Desc)], map: "idx_ztteam_images_status_updated")
+  @@index([video_status, updated_at(sort: Desc)], map: "idx_ztteam_images_video_status")
 }
 
 /** Tracks which posts have been used for images on each page */

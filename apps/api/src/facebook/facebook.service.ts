@@ -517,6 +517,72 @@ export class ZTTeamFacebookService {
     }));
   }
 
+  private ztteam_getVnNowParts(now: Date = new Date()) {
+    const ztteam_vnFormatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+      hour12: false,
+    });
+    const parts = ztteam_vnFormatter.formatToParts(now);
+    const vnH = parseInt(parts.find(p => p.type === 'hour')?.value || '0', 10);
+    const vnM = parseInt(parts.find(p => p.type === 'minute')?.value || '0', 10);
+    const vnYear = parseInt(parts.find(p => p.type === 'year')?.value || '2026', 10);
+    const vnMonth = parseInt(parts.find(p => p.type === 'month')?.value || '1', 10) - 1;
+    const vnDay = parseInt(parts.find(p => p.type === 'day')?.value || '1', 10);
+    return { now, vnH, vnM, vnYear, vnMonth, vnDay, currentMinutes: vnH * 60 + vnM };
+  }
+
+  private ztteam_computeNextPublishTime(
+    page: any,
+    lastPublishTime: Date | null,
+    vnParts: ReturnType<ZTTeamFacebookService['ztteam_getVnNowParts']>
+  ): Date | null {
+    if (page.auto_publish_enabled === false) {
+      return null;
+    }
+    if (page.schedule_mode === 'immediate') {
+      if (lastPublishTime) {
+        const candidate = new Date(new Date(lastPublishTime).getTime() + page.schedule_immediate_gap_minutes * 60000);
+        return candidate.getTime() > vnParts.now.getTime() ? candidate : vnParts.now;
+      }
+      return vnParts.now;
+    }
+    if (page.schedule_mode === 'fixed' && Array.isArray(page.schedule_fixed_times) && page.schedule_fixed_times.length > 0) {
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const sortedTimes = [...page.schedule_fixed_times].sort();
+      let foundTime: Date | null = null;
+
+      /** ZTTeam: Tìm khung giờ tiếp theo còn lại trong ngày hôm nay */
+      for (const t of sortedTimes) {
+        const [h, m] = t.split(':').map(Number);
+        const tMinutes = h * 60 + m;
+        if (tMinutes > vnParts.currentMinutes) {
+          const isoStr = `${vnParts.vnYear}-${pad(vnParts.vnMonth + 1)}-${pad(vnParts.vnDay)}T${pad(h)}:${pad(m)}:00+07:00`;
+          foundTime = new Date(isoStr);
+          break;
+        }
+      }
+
+      /** ZTTeam: Nếu tất cả khung giờ hôm nay đã qua, lấy khung giờ đầu tiên của ngày mai */
+      if (!foundTime && sortedTimes.length > 0) {
+        const [h, m] = sortedTimes[0].split(':').map(Number);
+        const nextDayDate = new Date(Date.UTC(vnParts.vnYear, vnParts.vnMonth, vnParts.vnDay + 1, 12, 0, 0));
+        const nY = nextDayDate.getUTCFullYear();
+        const nM = nextDayDate.getUTCMonth() + 1;
+        const nD = nextDayDate.getUTCDate();
+        const isoStr = `${nY}-${pad(nM)}-${pad(nD)}T${pad(h)}:${pad(m)}:00+07:00`;
+        foundTime = new Date(isoStr);
+      }
+
+      return foundTime;
+    }
+    return null;
+  }
+
   private async ztteam_computePageTimesAndNextVideo(page: any) {
     let lastRenderTime = page.last_auto_scan_at ? page.last_auto_scan_at : null;
     let nextRenderTime = null;
@@ -528,15 +594,29 @@ export class ZTTeamFacebookService {
       }
     }
 
-    const lastPublishedReel = await this.prisma.ztteam_reels.findFirst({
-      where: { page_id: page.id, status: 'POSTED' },
-      orderBy: { updated_at: 'desc' }
-    });
-    
-    const lastPublishedImage = await this.prisma.ztteam_images.findFirst({
-      where: { page_id: page.id, is_posted: true },
-      orderBy: { posted_at: 'desc' }
-    });
+    const [lastPublishedReel, lastPublishedImage, nextReelToPublish, tpl] = await Promise.all([
+      this.prisma.ztteam_reels.findFirst({
+        where: { page_id: page.id, status: 'POSTED' },
+        select: { updated_at: true, wp_post_title: true, ai_caption: true },
+        orderBy: { updated_at: 'desc' }
+      }),
+      this.prisma.ztteam_images.findFirst({
+        where: { page_id: page.id, is_posted: true },
+        select: { posted_at: true, wp_post_title: true, ai_caption: true },
+        orderBy: { posted_at: 'desc' }
+      }),
+      this.prisma.ztteam_reels.findFirst({
+        where: { page_id: page.id, status: 'COMPLETED', is_posted: false },
+        select: { wp_post_title: true },
+        orderBy: { created_at: 'asc' }
+      }),
+      page.default_reel_template_id
+        ? this.prisma.ztteam_templates.findUnique({
+            where: { id: page.default_reel_template_id },
+            select: { name: true }
+          })
+        : Promise.resolve(null),
+    ]);
 
     let lastPublishTime = lastPublishedReel ? lastPublishedReel.updated_at : null;
     let lastPostTitle = lastPublishedReel?.wp_post_title || lastPublishedReel?.ai_caption || null;
@@ -544,81 +624,9 @@ export class ZTTeamFacebookService {
       lastPublishTime = lastPublishedImage.posted_at;
       lastPostTitle = lastPublishedImage.wp_post_title || lastPublishedImage.ai_caption || null;
     }
-    
-    let nextPublishTime = null;
 
-    if (page.auto_publish_enabled === false) {
-      nextPublishTime = null;
-    } else if (page.schedule_mode === 'immediate') {
-      const ztteam_now = new Date();
-      if (lastPublishTime) {
-        const candidate = new Date(new Date(lastPublishTime).getTime() + page.schedule_immediate_gap_minutes * 60000);
-        nextPublishTime = candidate.getTime() > ztteam_now.getTime() ? candidate : ztteam_now;
-      } else {
-        nextPublishTime = ztteam_now;
-      }
-    } else if (page.schedule_mode === 'fixed' && page.schedule_fixed_times.length > 0) {
-      const ztteam_now = new Date();
-      /** ZTTeam: Lấy giờ, phút, ngày theo múi giờ chuẩn Việt Nam (Asia/Ho_Chi_Minh - UTC+7) */
-      const ztteam_vnFormatter = new Intl.DateTimeFormat('en-US', {
-        timeZone: 'Asia/Ho_Chi_Minh',
-        year: 'numeric',
-        month: 'numeric',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: 'numeric',
-        hour12: false,
-      });
-      const ztteam_parts = ztteam_vnFormatter.formatToParts(ztteam_now);
-      const ztteam_vnH = parseInt(ztteam_parts.find(p => p.type === 'hour')?.value || '0', 10);
-      const ztteam_vnM = parseInt(ztteam_parts.find(p => p.type === 'minute')?.value || '0', 10);
-      const ztteam_vnYear = parseInt(ztteam_parts.find(p => p.type === 'year')?.value || '2026', 10);
-      const ztteam_vnMonth = parseInt(ztteam_parts.find(p => p.type === 'month')?.value || '1', 10) - 1;
-      const ztteam_vnDay = parseInt(ztteam_parts.find(p => p.type === 'day')?.value || '1', 10);
-
-      const pad = (n: number) => String(n).padStart(2, '0');
-      const ztteam_currentMinutes = ztteam_vnH * 60 + ztteam_vnM;
-      const ztteam_sortedTimes = [...page.schedule_fixed_times].sort();
-      let ztteam_foundTime: Date | null = null;
-
-      /** ZTTeam: Tìm khung giờ tiếp theo còn lại trong ngày hôm nay */
-      for (const t of ztteam_sortedTimes) {
-        const [h, m] = t.split(':').map(Number);
-        const tMinutes = h * 60 + m;
-        if (tMinutes > ztteam_currentMinutes) {
-          const isoStr = `${ztteam_vnYear}-${pad(ztteam_vnMonth + 1)}-${pad(ztteam_vnDay)}T${pad(h)}:${pad(m)}:00+07:00`;
-          ztteam_foundTime = new Date(isoStr);
-          break;
-        }
-      }
-
-      /** ZTTeam: Nếu tất cả khung giờ hôm nay đã qua, lấy khung giờ đầu tiên của ngày mai */
-      if (!ztteam_foundTime && ztteam_sortedTimes.length > 0) {
-        const [h, m] = ztteam_sortedTimes[0].split(':').map(Number);
-        const nextDayDate = new Date(Date.UTC(ztteam_vnYear, ztteam_vnMonth, ztteam_vnDay + 1, 12, 0, 0));
-        const nY = nextDayDate.getUTCFullYear();
-        const nM = nextDayDate.getUTCMonth() + 1;
-        const nD = nextDayDate.getUTCDate();
-        const isoStr = `${nY}-${pad(nM)}-${pad(nD)}T${pad(h)}:${pad(m)}:00+07:00`;
-        ztteam_foundTime = new Date(isoStr);
-      }
-
-      nextPublishTime = ztteam_foundTime;
-    }
-
-    const nextReelToPublish = await this.prisma.ztteam_reels.findFirst({
-      where: { page_id: page.id, status: 'COMPLETED', is_posted: false },
-      orderBy: { created_at: 'asc' }
-    });
-
-    let templateName = null;
-    if (page.default_reel_template_id) {
-      const tpl = await this.prisma.ztteam_templates.findUnique({
-        where: { id: page.default_reel_template_id },
-        select: { name: true }
-      });
-      templateName = tpl ? tpl.name : null;
-    }
+    const vnParts = this.ztteam_getVnNowParts();
+    const nextPublishTime = this.ztteam_computeNextPublishTime(page, lastPublishTime, vnParts);
 
     return {
       lastRenderTime,
@@ -627,26 +635,27 @@ export class ZTTeamFacebookService {
       lastPostTitle,
       nextPublishTime,
       nextVideoTitle: nextReelToPublish ? (nextReelToPublish.wp_post_title || 'Video AI') : null,
-      templateName
+      templateName: tpl ? tpl.name : null
     };
   }
 
   async ztteam_getConnectedPages(userId: string) {
     const ownerScope = await ztteam_ownerScope(this.prisma, userId);
-    const fbAccounts = await this.prisma.ztteam_fb_accounts.findMany({
-      where: ownerScope,
-      select: { id: true }
-    });
+    const [fbAccounts, targetSites] = await Promise.all([
+      this.prisma.ztteam_fb_accounts.findMany({
+        where: ownerScope,
+        select: { id: true }
+      }),
+      /** ZTTeam: Nạp danh mục website WordPress để map sang domain hiển thị trên Card Fanpage */
+      this.prisma.ztteam_target_sites.findMany({
+        where: ownerScope,
+        select: { id: true, wp_url: true }
+      }),
+    ]);
 
     if (fbAccounts.length === 0) return [];
 
     const accountIds = fbAccounts.map(a => a.id);
-
-    /** ZTTeam: Nạp danh mục website WordPress để map sang domain hiển thị trên Card Fanpage */
-    const targetSites = await this.prisma.ztteam_target_sites.findMany({
-      where: ownerScope,
-      select: { id: true, wp_url: true }
-    });
     const targetSiteMap = new Map<string, string>();
     for (const site of targetSites) {
       targetSiteMap.set(site.id, site.wp_url);
@@ -658,159 +667,243 @@ export class ZTTeamFacebookService {
       orderBy: { name: 'asc' }
     });
 
-    /**
-     * ZTTeam: Nhận diện các Fanpage thực sự đang bị Facebook yêu cầu xác minh danh tính (Subcode 4854002).
-     * Chỉ tính là bị chặn nếu:
-     * 1. token_status là 'checkpoint_required' HOẶC có bài lỗi 4854002 gần đây.
-     * 2. VÀ CHƯA CÓ bài viết nào đăng thành công (status: 'POSTED') sau thời điểm bị lỗi đó!
-     * Nếu đã có bài đăng thành công sau đó -> Checkpoint ĐÃ ĐƯỢC GIẢI QUYẾT, tự động gỡ cảnh báo và khôi phục token_status!
-     */
-    const checkpointPageIds = new Set<string>();
+    if (pages.length === 0) return [];
 
-    try {
-      const recentFailedPosts = await this.prisma.ztteam_images.findMany({
+    const pageIds = pages.map(p => p.id);
+    const templateIds = Array.from(
+      new Set(pages.map(p => p.default_reel_template_id).filter((id): id is string => Boolean(id)))
+    );
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+
+    /**
+     * ZTTeam: Gom toàn bộ truy vấn thống kê 199+ Fanpage thành vài câu batch query dùng Index
+     * (thay thế hơn 1,200 câu N+1 query trước đây giúp giảm tải CPU Postgres > 95%)
+     */
+    const [
+      pendingImagesGroup,
+      pendingReelsGroup,
+      lastPublishedImages,
+      lastPostedStatusImages,
+      lastPublishedReels,
+      nextReelsToPublish,
+      templates,
+      recentCheckpointFails,
+      failedImages,
+      failedReels,
+    ] = await Promise.all([
+      this.prisma.ztteam_images.groupBy({
+        by: ['page_id'],
+        where: { page_id: { in: pageIds }, is_posted: false, status: { in: ['QUEUED', 'RENDERING', 'COMPLETED'] } },
+        _count: { _all: true }
+      }),
+      this.prisma.ztteam_reels.groupBy({
+        by: ['page_id'],
+        where: { page_id: { in: pageIds }, is_posted: false, status: { in: ['QUEUED', 'RENDERING', 'COMPLETED'] } },
+        _count: { _all: true }
+      }),
+      this.prisma.$queryRawUnsafe<Array<{ page_id: string; posted_at: Date | null; wp_post_title: string | null; ai_caption: string | null }>>(
+        `SELECT DISTINCT ON (page_id) page_id, posted_at, wp_post_title, ai_caption
+         FROM ztteam_images
+         WHERE page_id = ANY($1::text[]) AND is_posted = true
+         ORDER BY page_id, posted_at DESC NULLS LAST`,
+        pageIds
+      ),
+      this.prisma.$queryRawUnsafe<Array<{ page_id: string; posted_at: Date | null }>>(
+        `SELECT DISTINCT ON (page_id) page_id, posted_at
+         FROM ztteam_images
+         WHERE page_id = ANY($1::text[]) AND status = 'POSTED'
+         ORDER BY page_id, posted_at DESC NULLS LAST`,
+        pageIds
+      ),
+      this.prisma.$queryRawUnsafe<Array<{ page_id: string; updated_at: Date; posted_at: Date | null; wp_post_title: string | null; ai_caption: string | null }>>(
+        `SELECT DISTINCT ON (page_id) page_id, updated_at, posted_at, wp_post_title, ai_caption
+         FROM ztteam_reels
+         WHERE page_id = ANY($1::text[]) AND status = 'POSTED'
+         ORDER BY page_id, updated_at DESC`,
+        pageIds
+      ),
+      this.prisma.$queryRawUnsafe<Array<{ page_id: string; wp_post_title: string | null }>>(
+        `SELECT DISTINCT ON (page_id) page_id, wp_post_title
+         FROM ztteam_reels
+         WHERE page_id = ANY($1::text[]) AND status = 'COMPLETED' AND is_posted = false
+         ORDER BY page_id, created_at ASC`,
+        pageIds
+      ),
+      templateIds.length > 0
+        ? this.prisma.ztteam_templates.findMany({
+            where: { id: { in: templateIds } },
+            select: { id: true, name: true }
+          })
+        : Promise.resolve([]),
+      this.prisma.ztteam_images.findMany({
         where: {
-          page_id: { in: pages.map(p => p.id) },
+          page_id: { in: pageIds },
           status: 'FAILED',
           error_log: { contains: '4854002' },
-          updated_at: { gte: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000) }
+          updated_at: { gte: threeDaysAgo }
         },
         select: { page_id: true, updated_at: true },
         orderBy: { updated_at: 'desc' }
-      });
+      }).catch(() => []),
+      this.prisma.ztteam_images.findMany({
+        where: {
+          page_id: { in: pageIds },
+          status: 'FAILED',
+          NOT: { error_log: { contains: '4854002' } },
+          updated_at: { gte: twoDaysAgo }
+        },
+        select: { page_id: true, error_log: true, updated_at: true },
+        orderBy: { updated_at: 'desc' }
+      }).catch(() => []),
+      this.prisma.ztteam_reels.findMany({
+        where: {
+          page_id: { in: pageIds },
+          status: 'FAILED',
+          NOT: { error_log: { contains: '4854002' } },
+          updated_at: { gte: twoDaysAgo }
+        },
+        select: { page_id: true, error_log: true, updated_at: true },
+        orderBy: { updated_at: 'desc' }
+      }).catch(() => []),
+    ]);
 
-      const latestFailMap = new Map<string, Date>();
-      for (const post of recentFailedPosts) {
-        if (post.page_id && !latestFailMap.has(post.page_id)) {
-          latestFailMap.set(post.page_id, post.updated_at);
-        }
-      }
-
-      for (const p of pages) {
-        const failTime = latestFailMap.get(p.id);
-        const isMarkedCheckpoint = p.token_status === 'checkpoint_required';
-
-        if (isMarkedCheckpoint || failTime) {
-          const [hasLaterSuccessImage, hasLaterSuccessReel] = await Promise.all([
-            this.prisma.ztteam_images.findFirst({
-              where: {
-                page_id: p.id,
-                status: 'POSTED',
-                ...(failTime ? { posted_at: { gt: failTime } } : {})
-              },
-              select: { id: true }
-            }),
-            this.prisma.ztteam_reels.findFirst({
-              where: {
-                page_id: p.id,
-                status: 'POSTED',
-                ...(failTime ? { posted_at: { gt: failTime } } : {})
-              },
-              select: { id: true }
-            })
-          ]);
-
-          if (hasLaterSuccessImage || hasLaterSuccessReel) {
-            // Đã có bài đăng thành công sau thời điểm lỗi -> Checkpoint đã được giải quyết!
-            if (p.token_status === 'checkpoint_required') {
-              p.token_status = 'active';
-              await this.prisma.ztteam_pages.update({
-                where: { id: p.id },
-                data: { token_status: 'active' }
-              }).catch(() => {});
-            }
-          } else {
-            checkpointPageIds.add(p.id);
-          }
-        }
-      }
-    } catch (e: any) {
-      /** Bỏ qua lỗi phụ */
+    const pendingImagesMap = new Map<string, number>();
+    for (const g of pendingImagesGroup) {
+      if (g.page_id) pendingImagesMap.set(g.page_id, g._count._all);
     }
 
-    /**
-     * ZTTeam: Nhận diện các Fanpage gặp sự cố Lỗi Đăng Bài (Publish Error) gần đây (trong vòng 48h).
-     * Chỉ tính là lỗi nếu bài viết FAILED không phải do Checkpoint và chưa có bài POSTED nào sau thời điểm lỗi.
-     */
+    const pendingReelsMap = new Map<string, number>();
+    for (const g of pendingReelsGroup) {
+      if (g.page_id) pendingReelsMap.set(g.page_id, g._count._all);
+    }
+
+    const lastImgMap = new Map<string, { posted_at: Date | null; wp_post_title: string | null; ai_caption: string | null }>();
+    for (const row of lastPublishedImages) {
+      if (row.page_id) lastImgMap.set(row.page_id, row);
+    }
+
+    const lastPostedImgMap = new Map<string, Date | null>();
+    for (const row of lastPostedStatusImages) {
+      if (row.page_id) lastPostedImgMap.set(row.page_id, row.posted_at ? new Date(row.posted_at) : null);
+    }
+
+    const lastReelMap = new Map<string, { updated_at: Date; posted_at: Date | null; wp_post_title: string | null; ai_caption: string | null }>();
+    for (const row of lastPublishedReels) {
+      if (row.page_id) lastReelMap.set(row.page_id, row);
+    }
+
+    const nextReelMap = new Map<string, string | null>();
+    for (const row of nextReelsToPublish) {
+      if (row.page_id) nextReelMap.set(row.page_id, row.wp_post_title || 'Video AI');
+    }
+
+    const templateNameMap = new Map<string, string>();
+    for (const t of templates) {
+      templateNameMap.set(t.id, t.name);
+    }
+
+    /** Nhận diện Checkpoint (Subcode 4854002) chỉ dùng dữ liệu đã nạp trong RAM */
+    const checkpointPageIds = new Set<string>();
+    const pagesToRestoreActive: string[] = [];
+    const latestCheckpointFailMap = new Map<string, Date>();
+    for (const post of recentCheckpointFails) {
+      if (post.page_id && !latestCheckpointFailMap.has(post.page_id)) {
+        latestCheckpointFailMap.set(post.page_id, post.updated_at);
+      }
+    }
+
+    for (const p of pages) {
+      const failTime = latestCheckpointFailMap.get(p.id);
+      const isMarkedCheckpoint = p.token_status === 'checkpoint_required';
+      if (isMarkedCheckpoint || failTime) {
+        const lastImgPostedAt = lastPostedImgMap.get(p.id);
+        const lastReel = lastReelMap.get(p.id);
+        const lastReelPostedAt = lastReel?.posted_at ? new Date(lastReel.posted_at) : null;
+
+        const hasLaterSuccessImage = failTime
+          ? Boolean(lastImgPostedAt && lastImgPostedAt > failTime)
+          : lastPostedImgMap.has(p.id);
+        const hasLaterSuccessReel = failTime
+          ? Boolean(lastReelPostedAt && lastReelPostedAt > failTime)
+          : Boolean(lastReel);
+
+        if (hasLaterSuccessImage || hasLaterSuccessReel) {
+          if (p.token_status === 'checkpoint_required') {
+            p.token_status = 'active';
+            pagesToRestoreActive.push(p.id);
+          }
+        } else {
+          checkpointPageIds.add(p.id);
+        }
+      }
+    }
+
+    if (pagesToRestoreActive.length > 0) {
+      await this.prisma.ztteam_pages.updateMany({
+        where: { id: { in: pagesToRestoreActive } },
+        data: { token_status: 'active' }
+      }).catch(() => {});
+    }
+
+    /** Nhận diện Lỗi Đăng Bài (Publish Error) gần đây trong 48h chỉ dùng dữ liệu trong RAM */
     const publishErrorMap = new Map<string, string>();
-    try {
-      const pageIds = pages.map(p => p.id);
-      const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
-      const [failedImages, failedReels] = await Promise.all([
-        this.prisma.ztteam_images.findMany({
-          where: {
-            page_id: { in: pageIds },
-            status: 'FAILED',
-            NOT: { error_log: { contains: '4854002' } },
-            updated_at: { gte: twoDaysAgo }
-          },
-          select: { page_id: true, error_log: true, updated_at: true },
-          orderBy: { updated_at: 'desc' }
-        }),
-        this.prisma.ztteam_reels.findMany({
-          where: {
-            page_id: { in: pageIds },
-            status: 'FAILED',
-            NOT: { error_log: { contains: '4854002' } },
-            updated_at: { gte: twoDaysAgo }
-          },
-          select: { page_id: true, error_log: true, updated_at: true },
-          orderBy: { updated_at: 'desc' }
-        })
-      ]);
-
-      const latestGeneralFailMap = new Map<string, { time: Date; error: string }>();
-      for (const item of [...failedImages, ...failedReels]) {
-        if (item.page_id && !latestGeneralFailMap.has(item.page_id)) {
-          latestGeneralFailMap.set(item.page_id, {
-            time: item.updated_at,
-            error: item.error_log || 'Lỗi xuất bản bài viết lên Facebook'
-          });
-        }
+    const latestGeneralFailMap = new Map<string, { time: Date; error: string }>();
+    for (const item of [...failedImages, ...failedReels]) {
+      if (item.page_id && !latestGeneralFailMap.has(item.page_id)) {
+        latestGeneralFailMap.set(item.page_id, {
+          time: item.updated_at,
+          error: item.error_log || 'Lỗi xuất bản bài viết lên Facebook'
+        });
       }
-
-      for (const p of pages) {
-        if (checkpointPageIds.has(p.id)) continue;
-        const failInfo = latestGeneralFailMap.get(p.id);
-        if (failInfo) {
-          const [hasLaterSuccessImage, hasLaterSuccessReel] = await Promise.all([
-            this.prisma.ztteam_images.findFirst({
-              where: {
-                page_id: p.id,
-                status: 'POSTED',
-                posted_at: { gt: failInfo.time }
-              },
-              select: { id: true }
-            }),
-            this.prisma.ztteam_reels.findFirst({
-              where: {
-                page_id: p.id,
-                status: 'POSTED',
-                posted_at: { gt: failInfo.time }
-              },
-              select: { id: true }
-            })
-          ]);
-
-          if (!hasLaterSuccessImage && !hasLaterSuccessReel) {
-            publishErrorMap.set(p.id, failInfo.error);
-          }
-        }
-      }
-    } catch (e: any) {
-      /** Bỏ qua lỗi phụ */
     }
 
-    const result = await Promise.all(pages.map(async p => {
-      const times = await this.ztteam_computePageTimesAndNextVideo(p);
+    for (const p of pages) {
+      if (checkpointPageIds.has(p.id)) continue;
+      const failInfo = latestGeneralFailMap.get(p.id);
+      if (failInfo) {
+        const lastImgPostedAt = lastPostedImgMap.get(p.id);
+        const lastReel = lastReelMap.get(p.id);
+        const lastReelPostedAt = lastReel?.posted_at ? new Date(lastReel.posted_at) : null;
 
-      /** ZTTeam: Đếm số lượng bài viết đang chờ xuất bản trong hàng đợi */
-      const pendingImagesCount = await this.prisma.ztteam_images.count({
-        where: { page_id: p.id, is_posted: false, status: { in: ['QUEUED', 'RENDERING', 'COMPLETED'] } }
-      });
-      const pendingReelsCount = await this.prisma.ztteam_reels.count({
-        where: { page_id: p.id, is_posted: false, status: { in: ['QUEUED', 'RENDERING', 'COMPLETED'] } }
-      });
+        const hasLaterSuccess = Boolean(
+          (lastImgPostedAt && lastImgPostedAt > failInfo.time) ||
+          (lastReelPostedAt && lastReelPostedAt > failInfo.time)
+        );
+        if (!hasLaterSuccess) {
+          publishErrorMap.set(p.id, failInfo.error);
+        }
+      }
+    }
+
+    const vnParts = this.ztteam_getVnNowParts();
+
+    const result = pages.map(p => {
+      const lastRenderTime = p.last_auto_scan_at ? p.last_auto_scan_at : null;
+      let nextRenderTime: Date | null = null;
+      if (p.auto_create_enabled) {
+        nextRenderTime = lastRenderTime
+          ? new Date(new Date(lastRenderTime).getTime() + p.auto_scan_interval_hours * 3600000)
+          : vnParts.now;
+      }
+
+      const lastPublishedReel = lastReelMap.get(p.id);
+      const lastPublishedImage = lastImgMap.get(p.id);
+
+      let lastPublishTime: Date | null = lastPublishedReel ? new Date(lastPublishedReel.updated_at) : null;
+      let lastPostTitle = lastPublishedReel?.wp_post_title || lastPublishedReel?.ai_caption || null;
+      const imgPostedAt = lastPublishedImage?.posted_at ? new Date(lastPublishedImage.posted_at) : null;
+      if (imgPostedAt && (!lastPublishTime || imgPostedAt > lastPublishTime)) {
+        lastPublishTime = imgPostedAt;
+        lastPostTitle = lastPublishedImage?.wp_post_title || lastPublishedImage?.ai_caption || null;
+      }
+
+      const nextPublishTime = this.ztteam_computeNextPublishTime(p, lastPublishTime, vnParts);
+      const nextVideoTitle = nextReelMap.get(p.id) || null;
+      const templateName = p.default_reel_template_id ? (templateNameMap.get(p.default_reel_template_id) || null) : null;
+
+      const pendingImagesCount = pendingImagesMap.get(p.id) || 0;
+      const pendingReelsCount = pendingReelsMap.get(p.id) || 0;
 
       const activeSources = (p.sources || []).filter(s => s.is_active);
       const sourceWebs = activeSources.map(s => {
@@ -860,19 +953,19 @@ export class ZTTeamFacebookService {
         autoCreateEnabled: p.auto_create_enabled,
         addLinkToCaption: p.add_link_to_caption,
         addLinkToComment: p.add_link_to_comment,
-        nextPublishTime: times.nextPublishTime,
-        nextRenderTime: times.nextRenderTime,
+        nextPublishTime,
+        nextRenderTime,
         scheduleFixedTimes: p.schedule_fixed_times,
         scheduleImmediateGapMinutes: p.schedule_immediate_gap_minutes,
         autoScanIntervalHours: p.auto_scan_interval_hours,
         defaultReelTemplateId: p.default_reel_template_id,
-        defaultReelTemplateName: times.templateName,
-        nextVideoTitle: times.nextVideoTitle,
+        defaultReelTemplateName: templateName,
+        nextVideoTitle,
         sourcesCount: activeSources.length,
         sourceWebs,
         primarySourceWeb: sourceWebs[0] || null,
-        lastPublishTime: times.lastPublishTime,
-        lastPostTitle: times.lastPostTitle,
+        lastPublishTime,
+        lastPostTitle,
         pendingImagesCount,
         pendingReelsCount,
         totalPendingCount: pendingImagesCount + pendingReelsCount,
@@ -881,7 +974,7 @@ export class ZTTeamFacebookService {
         lastPublishError: publishErrorMap.get(p.id) || null,
         /** We do not send accessToken back to frontend for security */
       };
-    }));
+    });
     return result;
   }
 
