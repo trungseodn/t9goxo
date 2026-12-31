@@ -843,6 +843,8 @@ export class ZTTeamFacebookService {
         hasCustomCover: !!(p as any).branding_cover_url,
         followersCount: p.follower_count,
         avatar: (p as any).branding_avatar_url || p.avatar,
+        fbAccountId: p.fb_account_id,
+        ownerName: p.fb_account.name,
         accountType: p.fb_account.business_id ? (p.fb_account.account_type || 'SYSTEM_USER') : 'PERSONAL',
         businessId: p.fb_account.business_id,
         businessName: p.fb_account.business_name || (p.fb_account.business_id ? 'Doanh Nghiệp BM' : 'Tài Khoản Cá Nhân'),
@@ -3925,8 +3927,9 @@ export class ZTTeamFacebookService {
   async ztteam_syncPageNamesFromFacebook(userId: string, body: {
     pageIds?: string[];
     businessId?: string;
+    appId?: string;
   } = {}) {
-    const { pageIds = [], businessId } = body;
+    const { pageIds = [], businessId, appId } = body;
     const user = await this.prisma.ztteam_users.findUnique({ where: { id: userId } });
     const isAdmin = !user || user.role === 'ADMIN';
 
@@ -3940,11 +3943,18 @@ export class ZTTeamFacebookService {
         { id: { in: pageIds } },
         { fb_page_id: { in: pageIds } },
       ];
-    } else if (businessId && businessId !== 'all') {
-      if (businessId === 'no_bm') {
-        whereClause.fb_account = { ...(whereClause.fb_account || {}), business_id: null };
-      } else {
-        whereClause.fb_account = { ...(whereClause.fb_account || {}), business_id: businessId };
+    } else {
+      if (businessId && businessId !== 'all') {
+        whereClause.fb_account = {
+          ...(whereClause.fb_account || {}),
+          business_id: businessId === 'no_bm' ? null : businessId,
+        };
+      }
+      if (appId && appId !== 'all') {
+        whereClause.fb_account = {
+          ...(whereClause.fb_account || {}),
+          app_id: appId === 'no_app' ? null : appId,
+        };
       }
     }
 
@@ -3997,9 +4007,10 @@ export class ZTTeamFacebookService {
    * ZTTeam: Đưa hàng loạt Fanpage vào hàng đợi tạo / vẽ lại Ảnh bìa & Avatar bằng Muse.ai
    */
   async ztteam_queueBrandingJobs(userId: string, body: {
-    scope?: 'bm' | 'selected' | 'all';
+    scope?: 'bm' | 'app' | 'selected' | 'all';
     bmName?: string;
     businessId?: string;
+    appId?: string;
     pageIds?: string[];
     filterMode?: 'missing_only' | 'missing_cover' | 'missing_avatar' | 'has_branding' | 'all';
     customAvatarPrompt?: string;
@@ -4018,6 +4029,7 @@ export class ZTTeamFacebookService {
       scope = 'bm',
       bmName,
       businessId,
+      appId,
       pageIds = [],
       filterMode = 'missing_only',
       customAvatarPrompt,
@@ -4040,18 +4052,26 @@ export class ZTTeamFacebookService {
       whereClause.fb_account = { owner_user_id: userId };
     }
 
-    if (scope === 'bm' && businessId && businessId !== 'all') {
-      whereClause.fb_account = {
-        ...(whereClause.fb_account || {}),
-        business_id: businessId === 'no_bm' ? null : businessId,
-      };
-    } else if (scope === 'bm' && bmName) {
-      whereClause.fb_account = { ...(whereClause.fb_account || {}), business_name: bmName };
-    } else if (scope === 'selected' && pageIds.length > 0) {
+    if (scope === 'selected' && pageIds.length > 0) {
       whereClause.OR = [
         { id: { in: pageIds } },
         { fb_page_id: { in: pageIds } }
       ];
+    } else if (scope === 'bm' || scope === 'app') {
+      if (businessId && businessId !== 'all') {
+        whereClause.fb_account = {
+          ...(whereClause.fb_account || {}),
+          business_id: businessId === 'no_bm' ? null : businessId,
+        };
+      } else if (bmName) {
+        whereClause.fb_account = { ...(whereClause.fb_account || {}), business_name: bmName };
+      }
+      if (appId && appId !== 'all') {
+        whereClause.fb_account = {
+          ...(whereClause.fb_account || {}),
+          app_id: appId === 'no_app' ? null : appId,
+        };
+      }
     }
 
     const candidatePages = await this.prisma.ztteam_pages.findMany({

@@ -80,8 +80,9 @@ export default function PageBrandingMuse() {
   /** State Điều hướng Tabs chính */
   const [activeTab, setActiveTab] = useState<1 | 2 | 3>(1);
 
-  /** Bộ lọc theo từng ID BM & Tìm kiếm */
+  /** Bộ lọc theo Meta App, ID BM & Tìm kiếm */
   const [selectedBmId, setSelectedBmId] = useState<string>('all');
+  const [selectedAppId, setSelectedAppId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterMode, setFilterMode] = useState<'missing_only' | 'missing_cover' | 'missing_avatar' | 'missing_bio' | 'has_branding' | 'all'>('missing_only');
   const [tab3FilterMode, setTab3FilterMode] = useState<'all' | 'has_branding' | 'missing' | 'in_queue'>('all');
@@ -211,17 +212,96 @@ export default function PageBrandingMuse() {
     return activePages.filter(p => matchesSelectedBm(p, selectedBmId));
   }, [activePages, selectedBmId]);
 
+  /** Danh sách Meta App (theo từng App ID duy nhất trong phạm vi BM đang chọn) */
+  const uniqueMetaAppList = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        appId: string | null;
+        appName: string;
+        ownerName: string | null;
+        count: number;
+      }
+    >();
+    for (const p of bmScopedPages) {
+      const aId = p.appId ? String(p.appId).trim() : null;
+      const key = aId ? `app:${aId}` : 'no_app';
+      const aName = p.appName || (aId ? 'Meta App' : 'Chưa gán Meta App');
+      const owner = p.ownerName ? String(p.ownerName).trim() : null;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+        if (!existing.ownerName && owner) existing.ownerName = owner;
+      } else {
+        map.set(key, { key, appId: aId, appName: aName, ownerName: owner, count: 1 });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.appId && !b.appId) return -1;
+      if (!a.appId && b.appId) return 1;
+      const nameCmp = a.appName.localeCompare(b.appName);
+      if (nameCmp !== 0) return nameCmp;
+      return (a.ownerName || '').localeCompare(b.ownerName || '');
+    });
+  }, [bmScopedPages]);
+
+  /** Options chuẩn cho CustomDropdown lọc chia theo từng Meta App */
+  const metaAppDropdownOptions = useMemo(() => {
+    return [
+      { value: 'all', label: `📱 Tất cả Meta App (${bmScopedPages.length} Page)` },
+      ...uniqueMetaAppList.map(app => {
+        if (!app.appId) {
+          return {
+            value: app.key,
+            label: `👤 Không có Meta App (${app.count} Page)`,
+          };
+        }
+        const ownerSuffix = app.ownerName && app.ownerName !== app.appName ? ` — ${app.ownerName}` : '';
+        return {
+          value: app.key,
+          label: `📱 ${app.appName}${ownerSuffix} • ID: ${app.appId} (${app.count} Page)`,
+        };
+      }),
+    ];
+  }, [bmScopedPages.length, uniqueMetaAppList]);
+
+  /** Hàm kiểm tra 1 Page có thuộc Meta App đang chọn hay không */
+  const matchesSelectedApp = (p: any, appKey: string = selectedAppId) => {
+    if (appKey === 'all') return true;
+    const aId = p.appId ? String(p.appId).trim() : null;
+    if (appKey === 'no_app') return !aId;
+    if (appKey.startsWith('app:')) {
+      return aId === appKey.slice(4);
+    }
+    return aId === appKey;
+  };
+
+  /** Danh sách Fanpage thuộc đồng thời ID BM & Meta App đang chọn */
+  const scopedPages = useMemo(() => {
+    return bmScopedPages.filter(p => matchesSelectedApp(p, selectedAppId));
+  }, [bmScopedPages, selectedAppId]);
+
+  /** Thông tin Meta App đang chọn (để hiển thị badge tóm tắt) */
+  const selectedMetaAppInfo = useMemo(() => {
+    if (selectedAppId === 'all') return null;
+    return uniqueMetaAppList.find(a => a.key === selectedAppId) || null;
+  }, [selectedAppId, uniqueMetaAppList]);
+
   /** Danh sách Fanpage sau khi lọc ở Tab 1 */
   const filteredPages = useMemo(() => {
-    return bmScopedPages.filter(p => {
-      /** Lọc theo Search (Tên Page, ID Page, ID BM, Tên BM) */
+    return scopedPages.filter(p => {
+      /** Lọc theo Search (Tên Page, ID Page, Meta App, System User, ID BM, Tên BM) */
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
         const matchName = (p.name || '').toLowerCase().includes(q);
         const matchId = (p.fb_page_id || p.id || '').toLowerCase().includes(q);
+        const matchAppId = (p.appId || '').toLowerCase().includes(q);
+        const matchAppName = (p.appName || '').toLowerCase().includes(q);
+        const matchOwner = (p.ownerName || '').toLowerCase().includes(q);
         const matchBmId = (p.businessId || '').toLowerCase().includes(q);
         const matchBmName = (p.businessName || '').toLowerCase().includes(q);
-        if (!matchName && !matchId && !matchBmId && !matchBmName) return false;
+        if (!matchName && !matchId && !matchAppId && !matchAppName && !matchOwner && !matchBmId && !matchBmName) return false;
       }
 
       /** Lọc theo Trạng thái Nhận diện */
@@ -237,18 +317,21 @@ export default function PageBrandingMuse() {
 
       return true;
     });
-  }, [bmScopedPages, searchQuery, filterMode]);
+  }, [scopedPages, searchQuery, filterMode]);
 
-  /** Danh sách Fanpage hiển thị ở Tab 3 (theo bộ lọc ID BM + Search + Trạng thái Tab 3) */
+  /** Danh sách Fanpage hiển thị ở Tab 3 (theo bộ lọc Meta App + ID BM + Search + Trạng thái Tab 3) */
   const tab3FilteredPages = useMemo(() => {
-    return bmScopedPages.filter(p => {
+    return scopedPages.filter(p => {
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
         const matchName = (p.name || '').toLowerCase().includes(q);
         const matchId = (p.fb_page_id || p.id || '').toLowerCase().includes(q);
+        const matchAppId = (p.appId || '').toLowerCase().includes(q);
+        const matchAppName = (p.appName || '').toLowerCase().includes(q);
+        const matchOwner = (p.ownerName || '').toLowerCase().includes(q);
         const matchBmId = (p.businessId || '').toLowerCase().includes(q);
         const matchBmName = (p.businessName || '').toLowerCase().includes(q);
-        if (!matchName && !matchId && !matchBmId && !matchBmName) return false;
+        if (!matchName && !matchId && !matchAppId && !matchAppName && !matchOwner && !matchBmId && !matchBmName) return false;
       }
 
       const hasAvatar = !!p.brandingAvatarUrl;
@@ -260,7 +343,7 @@ export default function PageBrandingMuse() {
       }
       return true;
     });
-  }, [bmScopedPages, searchQuery, tab3FilterMode]);
+  }, [scopedPages, searchQuery, tab3FilterMode]);
 
   /** Đổi Preset Chủ đề (Tab 2) */
   const handleSelectThemePreset = (themeId: string) => {
@@ -362,11 +445,11 @@ export default function PageBrandingMuse() {
     }
   };
 
-  /** Đồng bộ tên Fanpage mới nhất từ Facebook (theo ID BM hoặc Page đã chọn) */
+  /** Đồng bộ tên Fanpage mới nhất từ Facebook (theo Meta App, ID BM hoặc Page đã chọn) */
   const handleSyncPageNamesFromFb = async () => {
     try {
       setIsSyncingNames(true);
-      const payload: { pageIds?: string[]; businessId?: string } = {};
+      const payload: { pageIds?: string[]; businessId?: string; appId?: string } = {};
       if (selectedPageIds.length > 0) {
         const selected = activePages.filter(
           p => selectedPageIds.includes(p.id) || (p.fb_page_id && selectedPageIds.includes(p.fb_page_id))
@@ -374,8 +457,13 @@ export default function PageBrandingMuse() {
         if (selected.length > 0) {
           payload.pageIds = selected.map(p => p.fb_page_id || p.id);
         }
-      } else if (selectedBmId !== 'all') {
-        payload.businessId = selectedBmId === 'no_bm' ? 'no_bm' : selectedBmId.slice(3);
+      } else {
+        if (selectedBmId !== 'all') {
+          payload.businessId = selectedBmId === 'no_bm' ? 'no_bm' : selectedBmId.slice(3);
+        }
+        if (selectedAppId !== 'all') {
+          payload.appId = selectedAppId === 'no_app' ? 'no_app' : selectedAppId.slice(4);
+        }
       }
 
       const res = await api.post('/facebook/pages/branding/sync-names', payload);
@@ -418,14 +506,17 @@ export default function PageBrandingMuse() {
       if (selected.length > 0) return selected;
     }
     // 2. Nếu người dùng chỉ cập nhật Tiểu Sử & Mô Tả (không tạo ảnh):
-    // Cho phép áp dụng cho TẤT CẢ các Page theo bộ lọc ID BM / Tìm kiếm (không bị lọc mất bởi thiếu avatar/cover)
+    // Cho phép áp dụng cho TẤT CẢ các Page theo bộ lọc Meta App / ID BM / Tìm kiếm (không bị lọc mất bởi thiếu avatar/cover)
     if (!enableAvatar && !enableCover && enableBioDesc) {
-      return bmScopedPages.filter(p => {
+      return scopedPages.filter(p => {
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase().trim();
           return (
             (p.name || '').toLowerCase().includes(q) ||
             (p.fb_page_id || p.id || '').toLowerCase().includes(q) ||
+            (p.appId || '').toLowerCase().includes(q) ||
+            (p.appName || '').toLowerCase().includes(q) ||
+            (p.ownerName || '').toLowerCase().includes(q) ||
             (p.businessId || '').toLowerCase().includes(q) ||
             (p.businessName || '').toLowerCase().includes(q)
           );
@@ -435,7 +526,7 @@ export default function PageBrandingMuse() {
     }
     // 3. Mặc định dùng filteredPages
     return filteredPages;
-  }, [activePages, selectedPageIds, filteredPages, enableAvatar, enableCover, enableBioDesc, bmScopedPages, searchQuery]);
+  }, [activePages, selectedPageIds, filteredPages, enableAvatar, enableCover, enableBioDesc, scopedPages, searchQuery]);
 
   /** Đưa Fanpage đã chọn vào Hàng Đợi Muse */
   const handleQueueBrandingSubmit = async () => {
@@ -615,17 +706,17 @@ export default function PageBrandingMuse() {
     }
   };
 
-  /** Thống kê nhanh theo ID BM đang lọc */
+  /** Thống kê nhanh theo Meta App & ID BM đang lọc */
   const stats = useMemo(() => {
-    const total = bmScopedPages.length;
-    const hasAvatar = bmScopedPages.filter(p => !!p.brandingAvatarUrl).length;
-    const hasCover = bmScopedPages.filter(p => !!p.brandingCoverUrl).length;
-    const hasAnyBranding = bmScopedPages.filter(p => !!p.brandingAvatarUrl || !!p.brandingCoverUrl).length;
-    const hasBio = bmScopedPages.filter(p => !!(p.brandingBio || (p as any).branding_bio)).length;
-    const missingBio = bmScopedPages.filter(p => !(p.brandingBio || (p as any).branding_bio)).length;
-    const missingAny = bmScopedPages.filter(p => !p.brandingAvatarUrl || !p.brandingCoverUrl).length;
+    const total = scopedPages.length;
+    const hasAvatar = scopedPages.filter(p => !!p.brandingAvatarUrl).length;
+    const hasCover = scopedPages.filter(p => !!p.brandingCoverUrl).length;
+    const hasAnyBranding = scopedPages.filter(p => !!p.brandingAvatarUrl || !!p.brandingCoverUrl).length;
+    const hasBio = scopedPages.filter(p => !!(p.brandingBio || (p as any).branding_bio)).length;
+    const missingBio = scopedPages.filter(p => !(p.brandingBio || (p as any).branding_bio)).length;
+    const missingAny = scopedPages.filter(p => !p.brandingAvatarUrl || !p.brandingCoverUrl).length;
     return { total, hasAvatar, hasCover, hasAnyBranding, hasBio, missingBio, missingAny };
-  }, [bmScopedPages]);
+  }, [scopedPages]);
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
@@ -645,7 +736,7 @@ export default function PageBrandingMuse() {
               </span>
             </div>
             <p className="text-xs text-fb-text-muted mt-1">
-              Hệ thống tự động hóa tạo & vẽ lại nhận diện thương hiệu chuẩn điện ảnh theo từng ID Business Manager (BM), đồng bộ tên Fanpage mới nhất từ Facebook.
+              Hệ thống tự động hóa tạo & vẽ lại nhận diện thương hiệu chuẩn điện ảnh chia theo từng Meta App và ID Business Manager (BM), đồng bộ tên Fanpage mới nhất từ Facebook.
             </p>
           </div>
         </div>
@@ -735,7 +826,7 @@ export default function PageBrandingMuse() {
           }`}
         >
           <span className="material-symbols-outlined text-lg">checklist</span>
-          <span>1. Chọn BM & Fanpage</span>
+          <span>1. Chọn Meta App & Fanpage</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
             activeTab === 1 ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' : 'bg-fb-surface-hover text-slate-400 border-white/5'
           }`}>
@@ -777,13 +868,31 @@ export default function PageBrandingMuse() {
       </div>
 
       {/** =========================================================================
-       * TAB 1: CHỌN BM & BỘ LỌC FANPAGE
+       * TAB 1: CHỌN META APP, BM & BỘ LỌC FANPAGE
        * ========================================================================= */}
       {activeTab === 1 && (
         <div className="space-y-5 animate-in fade-in duration-200">
-          {/** Khung Lọc: ID BM + Search + Tình trạng */}
+          {/** Khung Lọc: Meta App + ID BM + Search + Tình trạng */}
           <div className="bg-fb-surface rounded-2xl shadow-lg border border-fb-surface-hover/50 p-4 sm:p-5 space-y-4">
+            {/** Hàng 1: Bộ lọc chia theo Meta App & ID Business Manager */}
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              {/** Chọn chia theo từng Meta App */}
+              <div className="md:col-span-7 space-y-1.5">
+                <label className="block text-xs font-bold text-fb-text flex items-center gap-1.5">
+                  <span className="material-symbols-outlined text-base text-emerald-400">apps</span>
+                  <span>Lọc chia theo Meta App:</span>
+                </label>
+                <CustomDropdown
+                  value={selectedAppId}
+                  onChange={val => {
+                    setSelectedAppId(String(val));
+                    setSelectedPageIds([]);
+                  }}
+                  options={metaAppDropdownOptions}
+                  className="w-full"
+                />
+              </div>
+
               {/** Chọn theo từng ID BM */}
               <div className="md:col-span-5 space-y-1.5">
                 <label className="block text-xs font-bold text-fb-text flex items-center gap-1.5">
@@ -794,25 +903,29 @@ export default function PageBrandingMuse() {
                   value={selectedBmId}
                   onChange={val => {
                     setSelectedBmId(String(val));
+                    setSelectedAppId('all');
                     setSelectedPageIds([]);
                   }}
                   options={bmDropdownOptions}
                   className="w-full"
                 />
               </div>
+            </div>
 
+            {/** Hàng 2: Ô Tìm Kiếm & Thao Tác Nhanh */}
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
               {/** Ô Tìm Kiếm */}
-              <div className="md:col-span-4 space-y-1.5">
+              <div className="md:col-span-9 space-y-1.5">
                 <label className="block text-xs font-bold text-fb-text-muted flex items-center gap-1.5">
                   <span className="material-symbols-outlined text-base">search</span>
-                  <span>Tìm kiếm Fanpage / ID BM:</span>
+                  <span>Tìm kiếm Fanpage / Meta App / ID BM:</span>
                 </label>
                 <div className="relative">
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={e => setSearchQuery(e.target.value)}
-                    placeholder="Nhập tên Fanpage, ID Page hoặc ID BM..."
+                    placeholder="Nhập tên Fanpage, ID Page, tên/ID Meta App hoặc ID BM..."
                     className="w-full px-3.5 py-2 pl-9 bg-fb-surface-hover/30 border border-fb-surface-hover/60 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500/60"
                   />
                   <span className="material-symbols-outlined absolute left-2.5 top-2.5 text-slate-400 text-sm">
@@ -932,8 +1045,8 @@ export default function PageBrandingMuse() {
 
           {/** Bảng Danh Sách Fanpage */}
           <div className="bg-fb-surface rounded-2xl shadow-lg border border-fb-surface-hover/50 overflow-hidden">
-            <div className="p-3.5 bg-slate-800/60 border-b border-fb-surface-hover/60 flex items-center justify-between text-xs text-slate-300">
-              <div className="flex items-center gap-2">
+            <div className="p-3.5 bg-slate-800/60 border-b border-fb-surface-hover/60 flex items-center justify-between gap-2 flex-wrap text-xs text-slate-300">
+              <div className="flex items-center gap-2 flex-wrap">
                 <input
                   type="checkbox"
                   checked={filteredPages.length > 0 && filteredPages.every(p => selectedPageIds.includes(p.id))}
@@ -941,6 +1054,13 @@ export default function PageBrandingMuse() {
                   className="w-4 h-4 rounded text-emerald-500 focus:ring-emerald-500 focus:ring-offset-slate-900 cursor-pointer"
                 />
                 <span className="font-bold">Danh sách Fanpage ({filteredPages.length} Page phù hợp)</span>
+                {selectedAppId !== 'all' && (
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono">
+                    {selectedAppId === 'no_app'
+                      ? 'Không có Meta App'
+                      : `App: ${selectedMetaAppInfo?.appName || ''} (${selectedAppId.slice(4)})`}
+                  </span>
+                )}
                 {selectedBmId !== 'all' && (
                   <span className="px-2 py-0.5 rounded-md bg-fb-blue/15 text-blue-300 border border-fb-blue/30 text-[10px] font-mono">
                     {selectedBmId === 'no_bm' ? 'Cá nhân / Không BM' : `ID BM: ${selectedBmId.slice(3)}`}
@@ -1000,19 +1120,29 @@ export default function PageBrandingMuse() {
                         <div className="min-w-0 flex-1">
                           <div className="font-bold text-white text-xs sm:text-sm truncate flex items-center gap-2 flex-wrap">
                             <span className="truncate">{page.name}</span>
+                            {(page.appName || page.appId) && (
+                              <span
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold shrink-0"
+                                title={`Meta App: ${page.appName || 'Meta App'}${page.appId ? ` • App ID: ${page.appId}` : ''}${page.ownerName ? ` • System User: ${page.ownerName}` : ''}`}
+                              >
+                                App: {page.appName || page.appId}
+                                {page.ownerName && page.ownerName !== page.appName ? ` (${page.ownerName})` : ''}
+                              </span>
+                            )}
                             {page.businessId && (
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-fb-blue/15 text-blue-300 border border-fb-blue/30 font-mono font-semibold shrink-0">
                                 BM: {page.businessId}
                               </span>
                             )}
-                            {page.businessName && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-normal shrink-0">
-                                {page.businessName}
-                              </span>
-                            )}
                           </div>
-                          <div className="text-[11px] text-slate-400 flex items-center gap-2 mt-0.5">
+                          <div className="text-[11px] text-slate-400 flex items-center gap-2 mt-0.5 flex-wrap">
                             <span className="font-mono">ID: {page.fb_page_id || page.id}</span>
+                            {page.appId && (
+                              <>
+                                <span>•</span>
+                                <span className="font-mono text-slate-400">App ID: {page.appId}</span>
+                              </>
+                            )}
                             <span>•</span>
                             <span className="text-emerald-400/90">{page.primarySourceWeb || 't9.goxo.us'}</span>
                           </div>
@@ -1861,7 +1991,7 @@ export default function PageBrandingMuse() {
                   onClick={() => handleOpenRedrawModal(tab3FilteredPages)}
                   disabled={tab3FilteredPages.length === 0}
                   className="px-3.5 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
-                  title="Vẽ lại Avatar & Ảnh bìa cho toàn bộ các Page đang hiển thị theo bộ lọc ID BM"
+                  title="Vẽ lại Avatar & Ảnh bìa cho toàn bộ các Page đang hiển thị theo bộ lọc Meta App / ID BM"
                 >
                   <span className="material-symbols-outlined text-sm">autorenew</span>
                   <span>Vẽ Lại Tất Cả Đang Lọc ({tab3FilteredPages.length} Page)</span>
@@ -1869,30 +1999,45 @@ export default function PageBrandingMuse() {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                <div className="md:col-span-7">
+                  <CustomDropdown
+                    value={selectedAppId}
+                    onChange={val => {
+                      setSelectedAppId(String(val));
+                      setSelectedPageIds([]);
+                    }}
+                    options={metaAppDropdownOptions}
+                    className="w-full"
+                  />
+                </div>
                 <div className="md:col-span-5">
                   <CustomDropdown
                     value={selectedBmId}
                     onChange={val => {
                       setSelectedBmId(String(val));
+                      setSelectedAppId('all');
                       setSelectedPageIds([]);
                     }}
                     options={bmDropdownOptions}
                     className="w-full"
                   />
                 </div>
-                <div className="md:col-span-4 relative">
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                <div className="md:col-span-7 relative">
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={e => setSearchQuery(e.target.value)}
-                    placeholder="Tìm tên Page, ID Page hoặc ID BM..."
+                    placeholder="Tìm tên Page, ID Page, tên/ID Meta App hoặc ID BM..."
                     className="w-full px-3.5 py-1.5 pl-9 bg-fb-surface-hover/30 border border-fb-surface-hover/60 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500/60"
                   />
                   <span className="material-symbols-outlined absolute left-2.5 top-2 text-slate-400 text-sm">
                     search
                   </span>
                 </div>
-                <div className="md:col-span-3 flex items-center gap-1.5 flex-wrap justify-end">
+                <div className="md:col-span-5 flex items-center gap-1.5 flex-wrap justify-end">
                   {([
                     { id: 'all', label: 'Tất cả' },
                     { id: 'has_branding', label: 'Đã có ảnh' },
@@ -1919,7 +2064,7 @@ export default function PageBrandingMuse() {
             {tab3FilteredPages.length === 0 ? (
               <div className="bg-fb-surface rounded-2xl border border-fb-surface-hover/50 p-10 text-center text-slate-400 text-xs space-y-1.5">
                 <span className="material-symbols-outlined text-3xl text-slate-500">filter_none</span>
-                <div>Không có Fanpage nào phù hợp với bộ lọc ID BM / tìm kiếm hiện tại.</div>
+                <div>Không có Fanpage nào phù hợp với bộ lọc Meta App / ID BM / tìm kiếm hiện tại.</div>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -1950,16 +2095,19 @@ export default function PageBrandingMuse() {
                             </div>
                           )}
 
-                          {/** Badge ID BM & Tên BM nổi góc phải */}
-                          <div className="absolute top-2 right-2 flex items-center gap-1 max-w-[85%] flex-wrap justify-end">
+                          {/** Badge Meta App & ID BM nổi góc phải */}
+                          <div className="absolute top-2 right-2 flex items-center gap-1 max-w-[90%] flex-wrap justify-end">
+                            {(page.appName || page.appId) && (
+                              <span
+                                className="px-2 py-0.5 rounded-md bg-slate-950/85 backdrop-blur-md text-emerald-300 text-[10px] font-bold border border-emerald-500/40 truncate max-w-[190px]"
+                                title={`Meta App: ${page.appName || 'Meta App'}${page.appId ? ` • App ID: ${page.appId}` : ''}${page.ownerName ? ` • System User: ${page.ownerName}` : ''}`}
+                              >
+                                App: {page.appName || page.appId}
+                              </span>
+                            )}
                             {page.businessId && (
                               <span className="px-2 py-0.5 rounded-md bg-slate-950/85 backdrop-blur-md text-blue-300 text-[10px] font-mono font-bold border border-fb-blue/40">
                                 BM: {page.businessId}
-                              </span>
-                            )}
-                            {page.businessName && (
-                              <span className="px-2 py-0.5 rounded-md bg-slate-950/80 backdrop-blur-md text-slate-300 text-[10px] font-bold border border-white/10 truncate max-w-[140px]">
-                                {page.businessName}
                               </span>
                             )}
                           </div>
@@ -2141,14 +2289,23 @@ export default function PageBrandingMuse() {
             <div className="p-4 sm:p-5 space-y-4 overflow-y-auto custom-scrollbar">
               {/** Danh sách Page sẽ vẽ lại */}
               <div className="p-3 rounded-xl bg-slate-900/50 border border-fb-surface-hover/60 space-y-2">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
                   <span className="font-bold text-slate-300">
                     Fanpage áp dụng ({redrawTargetPages.length}):
                   </span>
-                  {redrawTargetPages.length === 1 && redrawTargetPages[0].businessId && (
-                    <span className="px-2 py-0.5 rounded bg-fb-blue/15 text-blue-300 border border-fb-blue/30 text-[10px] font-mono">
-                      ID BM: {redrawTargetPages[0].businessId}
-                    </span>
+                  {redrawTargetPages.length === 1 && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {(redrawTargetPages[0].appName || redrawTargetPages[0].appId) && (
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono">
+                          App: {redrawTargetPages[0].appName || redrawTargetPages[0].appId}
+                        </span>
+                      )}
+                      {redrawTargetPages[0].businessId && (
+                        <span className="px-2 py-0.5 rounded bg-fb-blue/15 text-blue-300 border border-fb-blue/30 text-[10px] font-mono">
+                          ID BM: {redrawTargetPages[0].businessId}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
                 <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">

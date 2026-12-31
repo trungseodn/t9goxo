@@ -35,6 +35,7 @@ export interface ZTTeamFanpage {
   addLinkToCaption?: boolean;
   addLinkToComment?: boolean;
   internalId?: string;
+  fbAccountId?: string;
   accountType?: string;
   businessId?: string | null;
   businessName?: string | null;

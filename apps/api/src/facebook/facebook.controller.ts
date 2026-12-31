@@ -152,7 +152,7 @@ export class ZTTeamFacebookController {
   @Post('pages/branding/sync-names')
   ztteam_syncBrandingPageNames(
     @Request() req: any,
-    @Body() body: { pageIds?: string[]; businessId?: string }
+    @Body() body: { pageIds?: string[]; businessId?: string; appId?: string }
   ) {
     return this.facebookService.ztteam_syncPageNamesFromFacebook(req.user.sub, body || {});
   }
