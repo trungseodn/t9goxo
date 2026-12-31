@@ -149,6 +149,14 @@ export class ZTTeamFacebookController {
     return this.facebookService.ztteam_queueBrandingJobs(req.user.sub, body);
   }
 
+  @Post('pages/branding/sync-names')
+  ztteam_syncBrandingPageNames(
+    @Request() req: any,
+    @Body() body: { pageIds?: string[]; businessId?: string }
+  ) {
+    return this.facebookService.ztteam_syncPageNamesFromFacebook(req.user.sub, body || {});
+  }
+
   @Get('pages/branding/pending-job')
   ztteam_getPendingBrandingJob() {
     return this.facebookService.ztteam_getPendingBrandingJob();
@@ -205,6 +213,8 @@ export class ZTTeamFacebookController {
       avatarUrl: body?.avatarUrl,
       coverUrl: body?.coverUrl,
       error: body?.error,
+      partial: body?.partial,
+      stage: body?.stage,
     });
   }
 

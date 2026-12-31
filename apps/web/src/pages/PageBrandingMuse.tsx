@@ -74,16 +74,17 @@ const THEME_PRESETS = [
 
 export default function PageBrandingMuse() {
   const navigate = useNavigate();
-  const { pages, ztteam_fetchPagesFromDB, isLoading } = useZTTeamFacebookStore();
+  const { pages, ztteam_fetchPagesFromDB } = useZTTeamFacebookStore();
   const { ztteam_showToast, ztteam_showConfirm } = useUIStore();
 
   /** State Điều hướng Tabs chính */
   const [activeTab, setActiveTab] = useState<1 | 2 | 3>(1);
 
-  /** Bộ lọc BM & Tìm kiếm */
-  const [selectedBm, setSelectedBm] = useState<string>('all');
+  /** Bộ lọc theo từng ID BM & Tìm kiếm */
+  const [selectedBmId, setSelectedBmId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterMode, setFilterMode] = useState<'missing_only' | 'missing_cover' | 'missing_avatar' | 'missing_bio' | 'has_branding' | 'all'>('missing_only');
+  const [tab3FilterMode, setTab3FilterMode] = useState<'all' | 'has_branding' | 'missing' | 'in_queue'>('all');
 
   /** Danh sách ID Page được chọn */
   const [selectedPageIds, setSelectedPageIds] = useState<string[]>([]);
@@ -102,13 +103,29 @@ export default function PageBrandingMuse() {
   const [isSubmittingBioOnly, setIsSubmittingBioOnly] = useState<boolean>(false);
   const [includePageNameText, setIncludePageNameText] = useState<boolean>(true);
   const [autoApplyFacebook, setAutoApplyFacebook] = useState<boolean>(true);
+  const [syncNameBeforeDraw, setSyncNameBeforeDraw] = useState<boolean>(true);
 
   /** Trạng thái Hàng Đợi & Tiến Trình */
   const [queueStatus, setQueueStatus] = useState<any>(null);
   const [isSubmittingQueue, setIsSubmittingQueue] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
-  const [activePreviewPage, setActivePreviewPage] = useState<any>(null);
+  const [isSyncingNames, setIsSyncingNames] = useState<boolean>(false);
   const [isApplyingFacebook, setIsApplyingFacebook] = useState<string | null>(null);
+
+  /** State Modal Vẽ Lại (Redraw Avatar & Banner khi đã đổi tên Page) */
+  const [redrawTargetPages, setRedrawTargetPages] = useState<any[] | null>(null);
+  const [redrawAvatar, setRedrawAvatar] = useState<boolean>(true);
+  const [redrawCover, setRedrawCover] = useState<boolean>(true);
+  const [redrawBioDesc, setRedrawBioDesc] = useState<boolean>(true);
+  const [redrawSyncName, setRedrawSyncName] = useState<boolean>(true);
+  const [redrawAutoApply, setRedrawAutoApply] = useState<boolean>(true);
+  const [redrawIncludeNameText, setRedrawIncludeNameText] = useState<boolean>(true);
+  const [redrawThemeId, setRedrawThemeId] = useState<string>('story_narrative');
+  const [redrawAvatarPrompt, setRedrawAvatarPrompt] = useState<string>(THEME_PRESETS[0].avatarPrompt);
+  const [redrawCoverPrompt, setRedrawCoverPrompt] = useState<string>(THEME_PRESETS[0].coverPrompt);
+  const [redrawBioTemplate, setRedrawBioTemplate] = useState<string>(THEME_PRESETS[0].bioTemplate || '');
+  const [redrawDescTemplate, setRedrawDescTemplate] = useState<string>(THEME_PRESETS[0].descTemplate || '');
+  const [isSubmittingRedraw, setIsSubmittingRedraw] = useState<boolean>(false);
 
   /** Tải lại dữ liệu khi vào trang */
   const refreshData = async () => {
@@ -139,28 +156,72 @@ export default function PageBrandingMuse() {
     return () => clearInterval(interval);
   }, []);
 
-  /** Danh sách Business Manager duy nhất */
-  const uniqueBusinesses = useMemo(() => {
-    const bms = Array.from(new Set(pages.map(p => p.businessName).filter(Boolean)));
-    return bms;
+  /** Toàn bộ Fanpage đang hoạt động */
+  const activePages = useMemo(() => {
+    return pages.filter(p => p.isActive !== false);
   }, [pages]);
 
-  /** Danh sách Fanpage sau khi lọc */
-  const filteredPages = useMemo(() => {
-    return pages.filter(p => {
-      if (p.isActive === false) return false;
-
-      /** Lọc theo BM */
-      if (selectedBm !== 'all' && p.businessName !== selectedBm) {
-        return false;
+  /** Danh sách ID Business Manager (BM) duy nhất */
+  const uniqueBmList = useMemo(() => {
+    const map = new Map<string, { key: string; businessId: string | null; businessName: string; count: number }>();
+    for (const p of activePages) {
+      const bId = p.businessId ? String(p.businessId).trim() : null;
+      const key = bId ? `bm:${bId}` : 'no_bm';
+      const bName = p.businessName || (bId ? 'Doanh Nghiệp BM' : 'Tài Khoản Cá Nhân');
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, { key, businessId: bId, businessName: bName, count: 1 });
       }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.businessId && !b.businessId) return -1;
+      if (!a.businessId && b.businessId) return 1;
+      return b.count - a.count;
+    });
+  }, [activePages]);
 
-      /** Lọc theo Search */
+  /** Options chuẩn cho CustomDropdown lọc theo từng ID BM */
+  const bmDropdownOptions = useMemo(() => {
+    return [
+      { value: 'all', label: `🏢 Tất cả ID BM (${activePages.length} Page)` },
+      ...uniqueBmList.map(bm => ({
+        value: bm.key,
+        label: bm.businessId
+          ? `🏢 ID BM: ${bm.businessId} — ${bm.businessName} (${bm.count} Page)`
+          : `👤 Cá nhân / Không có ID BM (${bm.count} Page)`,
+      })),
+    ];
+  }, [activePages.length, uniqueBmList]);
+
+  /** Hàm kiểm tra 1 Page có thuộc ID BM đang chọn hay không */
+  const matchesSelectedBm = (p: any, bmKey: string = selectedBmId) => {
+    if (bmKey === 'all') return true;
+    const bId = p.businessId ? String(p.businessId).trim() : null;
+    if (bmKey === 'no_bm') return !bId;
+    if (bmKey.startsWith('bm:')) {
+      return bId === bmKey.slice(3);
+    }
+    return bId === bmKey;
+  };
+
+  /** Danh sách Fanpage thuộc ID BM đang chọn */
+  const bmScopedPages = useMemo(() => {
+    return activePages.filter(p => matchesSelectedBm(p, selectedBmId));
+  }, [activePages, selectedBmId]);
+
+  /** Danh sách Fanpage sau khi lọc ở Tab 1 */
+  const filteredPages = useMemo(() => {
+    return bmScopedPages.filter(p => {
+      /** Lọc theo Search (Tên Page, ID Page, ID BM, Tên BM) */
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery.toLowerCase().trim();
         const matchName = (p.name || '').toLowerCase().includes(q);
-        const matchId = (p.fb_page_id || p.id || '').includes(q);
-        if (!matchName && !matchId) return false;
+        const matchId = (p.fb_page_id || p.id || '').toLowerCase().includes(q);
+        const matchBmId = (p.businessId || '').toLowerCase().includes(q);
+        const matchBmName = (p.businessName || '').toLowerCase().includes(q);
+        if (!matchName && !matchId && !matchBmId && !matchBmName) return false;
       }
 
       /** Lọc theo Trạng thái Nhận diện */
@@ -172,13 +233,36 @@ export default function PageBrandingMuse() {
       if (filterMode === 'missing_cover') return !hasCover;
       if (filterMode === 'missing_avatar') return !hasAvatar;
       if (filterMode === 'missing_bio') return !hasBio;
-      if (filterMode === 'has_branding') return hasAvatar && hasCover;
+      if (filterMode === 'has_branding') return hasAvatar || hasCover;
 
       return true;
     });
-  }, [pages, selectedBm, searchQuery, filterMode]);
+  }, [bmScopedPages, searchQuery, filterMode]);
 
-  /** Đổi Preset Chủ đề */
+  /** Danh sách Fanpage hiển thị ở Tab 3 (theo bộ lọc ID BM + Search + Trạng thái Tab 3) */
+  const tab3FilteredPages = useMemo(() => {
+    return bmScopedPages.filter(p => {
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        const matchName = (p.name || '').toLowerCase().includes(q);
+        const matchId = (p.fb_page_id || p.id || '').toLowerCase().includes(q);
+        const matchBmId = (p.businessId || '').toLowerCase().includes(q);
+        const matchBmName = (p.businessName || '').toLowerCase().includes(q);
+        if (!matchName && !matchId && !matchBmId && !matchBmName) return false;
+      }
+
+      const hasAvatar = !!p.brandingAvatarUrl;
+      const hasCover = !!p.brandingCoverUrl;
+      if (tab3FilterMode === 'has_branding') return hasAvatar || hasCover;
+      if (tab3FilterMode === 'missing') return !hasAvatar || !hasCover;
+      if (tab3FilterMode === 'in_queue') {
+        return p.brandingStatus === 'PENDING' || p.brandingStatus === 'PROCESSING' || p.brandingStatus === 'FAILED';
+      }
+      return true;
+    });
+  }, [bmScopedPages, searchQuery, tab3FilterMode]);
+
+  /** Đổi Preset Chủ đề (Tab 2) */
   const handleSelectThemePreset = (themeId: string) => {
     setSelectedThemeId(themeId);
     const preset = THEME_PRESETS.find(t => t.id === themeId);
@@ -187,6 +271,124 @@ export default function PageBrandingMuse() {
       setCustomCoverPrompt(preset.coverPrompt);
       if (preset.bioTemplate) setCustomBioTemplate(preset.bioTemplate);
       if (preset.descTemplate) setCustomDescTemplate(preset.descTemplate);
+    }
+  };
+
+  /** Đổi Preset Chủ đề trong Modal Vẽ Lại */
+  const handleSelectRedrawTheme = (themeId: string) => {
+    setRedrawThemeId(themeId);
+    const preset = THEME_PRESETS.find(t => t.id === themeId);
+    if (preset && themeId !== 'custom') {
+      setRedrawAvatarPrompt(preset.avatarPrompt);
+      setRedrawCoverPrompt(preset.coverPrompt);
+      if (preset.bioTemplate) setRedrawBioTemplate(preset.bioTemplate);
+      if (preset.descTemplate) setRedrawDescTemplate(preset.descTemplate);
+    }
+  };
+
+  /** Mở Modal Vẽ Lại cho 1 Page hoặc nhiều Page */
+  const handleOpenRedrawModal = (targetPages: any[]) => {
+    if (!targetPages || targetPages.length === 0) {
+      ztteam_showToast('Vui lòng chọn ít nhất 1 Fanpage để vẽ lại', 'error');
+      return;
+    }
+    setRedrawTargetPages(targetPages);
+    setRedrawAvatar(true);
+    setRedrawCover(true);
+    setRedrawBioDesc(true);
+    setRedrawSyncName(true);
+    setRedrawAutoApply(autoApplyFacebook);
+    setRedrawIncludeNameText(includePageNameText);
+
+    const firstTheme = targetPages[0]?.brandingTheme || selectedThemeId || 'story_narrative';
+    const matchedPreset = THEME_PRESETS.find(t => t.id === firstTheme) || THEME_PRESETS[0];
+    setRedrawThemeId(matchedPreset.id);
+    if (matchedPreset.id !== 'custom') {
+      setRedrawAvatarPrompt(matchedPreset.avatarPrompt);
+      setRedrawCoverPrompt(matchedPreset.coverPrompt);
+      setRedrawBioTemplate(matchedPreset.bioTemplate || customBioTemplate);
+      setRedrawDescTemplate(matchedPreset.descTemplate || customDescTemplate);
+    } else {
+      setRedrawAvatarPrompt(customAvatarPrompt);
+      setRedrawCoverPrompt(customCoverPrompt);
+      setRedrawBioTemplate(customBioTemplate);
+      setRedrawDescTemplate(customDescTemplate);
+    }
+  };
+
+  /** Xác nhận gửi yêu cầu Vẽ Lại Avatar & Ảnh Bìa vào hàng đợi Muse */
+  const handleConfirmRedrawSubmit = async () => {
+    if (!redrawTargetPages || redrawTargetPages.length === 0) return;
+    if (!redrawAvatar && !redrawCover) {
+      ztteam_showToast('Vui lòng bật ít nhất 1 mục: Vẽ lại Avatar (1:1) hoặc Ảnh bìa (16:9)', 'error');
+      return;
+    }
+
+    const targetType: 'both' | 'avatar' | 'cover' = redrawAvatar && redrawCover ? 'both' : redrawAvatar ? 'avatar' : 'cover';
+
+    try {
+      setIsSubmittingRedraw(true);
+      const res = await api.post('/facebook/pages/branding/bulk-queue', {
+        scope: 'selected',
+        pageIds: redrawTargetPages.map(p => p.fb_page_id || p.id),
+        customAvatarPrompt: redrawAvatar ? redrawAvatarPrompt : undefined,
+        customCoverPrompt: redrawCover ? redrawCoverPrompt : undefined,
+        customBioTemplate: redrawBioDesc ? redrawBioTemplate : undefined,
+        customDescTemplate: redrawBioDesc ? redrawDescTemplate : undefined,
+        autoApplyBioDesc: redrawBioDesc,
+        theme: redrawThemeId,
+        autoApplyFacebook: redrawAutoApply,
+        brandingType: targetType,
+        isRedraw: true,
+        syncPageNameFromFb: redrawSyncName,
+        includePageNameText: redrawIncludeNameText,
+      });
+
+      if (res.data?.success) {
+        ztteam_showToast(
+          res.data.message || `Đã đưa ${res.data.totalQueued} Fanpage vào hàng đợi vẽ lại thành công!`,
+          'success'
+        );
+        setRedrawTargetPages(null);
+        setActiveTab(3);
+        await refreshData();
+      } else {
+        ztteam_showToast(res.data?.message || 'Không thể đưa Fanpage vào hàng đợi vẽ lại', 'error');
+      }
+    } catch (err: any) {
+      ztteam_showToast(err.response?.data?.message || err.message || 'Lỗi khi gửi yêu cầu vẽ lại', 'error');
+    } finally {
+      setIsSubmittingRedraw(false);
+    }
+  };
+
+  /** Đồng bộ tên Fanpage mới nhất từ Facebook (theo ID BM hoặc Page đã chọn) */
+  const handleSyncPageNamesFromFb = async () => {
+    try {
+      setIsSyncingNames(true);
+      const payload: { pageIds?: string[]; businessId?: string } = {};
+      if (selectedPageIds.length > 0) {
+        const selected = activePages.filter(
+          p => selectedPageIds.includes(p.id) || (p.fb_page_id && selectedPageIds.includes(p.fb_page_id))
+        );
+        if (selected.length > 0) {
+          payload.pageIds = selected.map(p => p.fb_page_id || p.id);
+        }
+      } else if (selectedBmId !== 'all') {
+        payload.businessId = selectedBmId === 'no_bm' ? 'no_bm' : selectedBmId.slice(3);
+      }
+
+      const res = await api.post('/facebook/pages/branding/sync-names', payload);
+      if (res.data?.success) {
+        ztteam_showToast(res.data.message || 'Đã đồng bộ tên Fanpage từ Facebook!', res.data.updatedCount > 0 ? 'success' : 'info');
+        await refreshData();
+      } else {
+        ztteam_showToast(res.data?.message || 'Không thể đồng bộ tên Fanpage', 'error');
+      }
+    } catch (err: any) {
+      ztteam_showToast(err.response?.data?.message || err.message || 'Lỗi đồng bộ tên Fanpage từ Facebook', 'error');
+    } finally {
+      setIsSyncingNames(false);
     }
   };
 
@@ -212,25 +414,28 @@ export default function PageBrandingMuse() {
   const targetPagesForExecution = useMemo(() => {
     // 1. Nếu người dùng đã tích chọn cụ thể ở Tab 1
     if (selectedPageIds.length > 0) {
-      const selected = pages.filter(p => p.isActive !== false && (selectedPageIds.includes(p.id) || (p.fb_page_id && selectedPageIds.includes(p.fb_page_id)) || (p.internalId && selectedPageIds.includes(p.internalId))));
+      const selected = activePages.filter(p => selectedPageIds.includes(p.id) || (p.fb_page_id && selectedPageIds.includes(p.fb_page_id)) || (p.internalId && selectedPageIds.includes(p.internalId)));
       if (selected.length > 0) return selected;
     }
     // 2. Nếu người dùng chỉ cập nhật Tiểu Sử & Mô Tả (không tạo ảnh):
-    // Cho phép áp dụng cho TẤT CẢ các Page theo bộ lọc BM / Tìm kiếm (không bị lọc mất bởi thiếu avatar/cover)
+    // Cho phép áp dụng cho TẤT CẢ các Page theo bộ lọc ID BM / Tìm kiếm (không bị lọc mất bởi thiếu avatar/cover)
     if (!enableAvatar && !enableCover && enableBioDesc) {
-      return pages.filter(p => {
-        if (p.isActive === false) return false;
-        if (selectedBm !== 'all' && p.businessName !== selectedBm) return false;
+      return bmScopedPages.filter(p => {
         if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase();
-          return (p.name || '').toLowerCase().includes(q) || (p.fb_page_id || p.id || '').includes(q);
+          const q = searchQuery.toLowerCase().trim();
+          return (
+            (p.name || '').toLowerCase().includes(q) ||
+            (p.fb_page_id || p.id || '').toLowerCase().includes(q) ||
+            (p.businessId || '').toLowerCase().includes(q) ||
+            (p.businessName || '').toLowerCase().includes(q)
+          );
         }
         return true;
       });
     }
     // 3. Mặc định dùng filteredPages
     return filteredPages;
-  }, [pages, selectedPageIds, filteredPages, enableAvatar, enableCover, enableBioDesc, selectedBm, searchQuery]);
+  }, [activePages, selectedPageIds, filteredPages, enableAvatar, enableCover, enableBioDesc, bmScopedPages, searchQuery]);
 
   /** Đưa Fanpage đã chọn vào Hàng Đợi Muse */
   const handleQueueBrandingSubmit = async () => {
@@ -242,11 +447,13 @@ export default function PageBrandingMuse() {
     }
 
     const targetType: 'both' | 'avatar' | 'cover' = enableAvatar && enableCover ? 'both' : enableAvatar ? 'avatar' : 'cover';
+    const hasExistingBranding = targetPages.some(p => !!p.brandingAvatarUrl || !!p.brandingCoverUrl);
 
     const confirm = await ztteam_showConfirm(
-      'Xác nhận Đưa vào Hàng Đợi Muse',
-      `Bạn chuẩn bị đưa ${targetPages.length} Fanpage vào hàng đợi tạo nhận diện bằng Muse.ai.\n\n` +
+      hasExistingBranding ? 'Xác nhận Vẽ Lại / Tạo Mới Trên Hàng Đợi Muse' : 'Xác nhận Đưa vào Hàng Đợi Muse',
+      `Bạn chuẩn bị đưa ${targetPages.length} Fanpage vào hàng đợi ${hasExistingBranding ? 'vẽ lại / tạo mới' : 'tạo'} nhận diện bằng Muse.ai.\n\n` +
       `- Định dạng ảnh: ${targetType === 'both' ? 'Cả Avatar (1:1) và Ảnh bìa (16:9)' : targetType === 'avatar' ? 'Chỉ Avatar (1:1)' : 'Chỉ Ảnh bìa (16:9)'}\n` +
+      `- Đồng bộ tên Page mới từ Facebook: ${syncNameBeforeDraw ? 'BẬT' : 'TẮT'}\n` +
       `- Kèm Tiểu sử & Mô tả: ${enableBioDesc ? 'BẬT (100% English)' : 'TẮT'}\n` +
       `- Tự động cập nhật Facebook: ${autoApplyFacebook ? 'BẬT' : 'TẮT (Chỉ lưu trữ)'}\n\n` +
       `Tiến trình sẽ được xử lý tự động khi Worker Muse trên máy tính hoạt động. Bạn có muốn tiếp tục?`
@@ -267,6 +474,9 @@ export default function PageBrandingMuse() {
         theme: selectedThemeId,
         autoApplyFacebook,
         brandingType: targetType,
+        isRedraw: hasExistingBranding,
+        syncPageNameFromFb: syncNameBeforeDraw,
+        includePageNameText,
       });
 
       if (res.data?.success) {
@@ -405,16 +615,17 @@ export default function PageBrandingMuse() {
     }
   };
 
-  /** Thống kê nhanh */
+  /** Thống kê nhanh theo ID BM đang lọc */
   const stats = useMemo(() => {
-    const total = pages.filter(p => p.isActive !== false).length;
-    const hasAvatar = pages.filter(p => p.isActive !== false && p.brandingAvatarUrl).length;
-    const hasCover = pages.filter(p => p.isActive !== false && p.brandingCoverUrl).length;
-    const hasBio = pages.filter(p => p.isActive !== false && (p.brandingBio || (p as any).branding_bio)).length;
-    const missingBio = pages.filter(p => p.isActive !== false && !(p.brandingBio || (p as any).branding_bio)).length;
-    const missingAny = pages.filter(p => p.isActive !== false && (!p.brandingAvatarUrl || !p.brandingCoverUrl)).length;
-    return { total, hasAvatar, hasCover, hasBio, missingBio, missingAny };
-  }, [pages]);
+    const total = bmScopedPages.length;
+    const hasAvatar = bmScopedPages.filter(p => !!p.brandingAvatarUrl).length;
+    const hasCover = bmScopedPages.filter(p => !!p.brandingCoverUrl).length;
+    const hasAnyBranding = bmScopedPages.filter(p => !!p.brandingAvatarUrl || !!p.brandingCoverUrl).length;
+    const hasBio = bmScopedPages.filter(p => !!(p.brandingBio || (p as any).branding_bio)).length;
+    const missingBio = bmScopedPages.filter(p => !(p.brandingBio || (p as any).branding_bio)).length;
+    const missingAny = bmScopedPages.filter(p => !p.brandingAvatarUrl || !p.brandingCoverUrl).length;
+    return { total, hasAvatar, hasCover, hasAnyBranding, hasBio, missingBio, missingAny };
+  }, [bmScopedPages]);
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl mx-auto">
@@ -434,12 +645,24 @@ export default function PageBrandingMuse() {
               </span>
             </div>
             <p className="text-xs text-fb-text-muted mt-1">
-              Hệ thống tự động hóa tạo nhận diện thương hiệu chuẩn điện ảnh theo từng Business Manager (BM), bám sát chủ đề Story và chèn tên Fanpage nghệ thuật.
+              Hệ thống tự động hóa tạo & vẽ lại nhận diện thương hiệu chuẩn điện ảnh theo từng ID Business Manager (BM), đồng bộ tên Fanpage mới nhất từ Facebook.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            onClick={handleSyncPageNamesFromFb}
+            disabled={isSyncingNames}
+            className="px-3 py-2 bg-cyan-500/15 border border-cyan-500/35 hover:bg-cyan-500/25 text-cyan-300 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all cursor-pointer shadow-xs disabled:opacity-50"
+            title="Lấy lại tên Fanpage mới nhất từ Facebook nếu bạn vừa đổi tên Page"
+          >
+            <span className={`material-symbols-outlined text-[16px] ${isSyncingNames ? 'animate-spin' : ''}`}>
+              sync
+            </span>
+            <span>{isSyncingNames ? 'Đang đồng bộ tên...' : 'Đồng bộ tên Page từ FB'}</span>
+          </button>
+
           <button
             onClick={refreshData}
             disabled={isRefreshing}
@@ -558,25 +781,22 @@ export default function PageBrandingMuse() {
        * ========================================================================= */}
       {activeTab === 1 && (
         <div className="space-y-5 animate-in fade-in duration-200">
-          {/** Khung Lọc: BM + Search + Tình trạng */}
+          {/** Khung Lọc: ID BM + Search + Tình trạng */}
           <div className="bg-fb-surface rounded-2xl shadow-lg border border-fb-surface-hover/50 p-4 sm:p-5 space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              {/** Chọn BM */}
+              {/** Chọn theo từng ID BM */}
               <div className="md:col-span-5 space-y-1.5">
                 <label className="block text-xs font-bold text-fb-text flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-base text-blue-400">corporate_fare</span>
-                  <span>Chọn Business Manager (BM):</span>
+                  <span className="material-symbols-outlined text-base text-fb-blue">corporate_fare</span>
+                  <span>Lọc theo ID Business Manager (BM):</span>
                 </label>
                 <CustomDropdown
-                  value={selectedBm}
-                  onChange={val => setSelectedBm(val)}
-                  options={[
-                    { value: 'all', label: `🏢 Tất cả Doanh nghiệp (${stats.total} Page)` },
-                    ...uniqueBusinesses.map(bm => ({
-                      value: bm as string,
-                      label: `🏢 ${bm} (${pages.filter(p => p.businessName === bm && p.isActive !== false).length} Page)`
-                    }))
-                  ]}
+                  value={selectedBmId}
+                  onChange={val => {
+                    setSelectedBmId(String(val));
+                    setSelectedPageIds([]);
+                  }}
+                  options={bmDropdownOptions}
                   className="w-full"
                 />
               </div>
@@ -585,14 +805,14 @@ export default function PageBrandingMuse() {
               <div className="md:col-span-4 space-y-1.5">
                 <label className="block text-xs font-bold text-fb-text-muted flex items-center gap-1.5">
                   <span className="material-symbols-outlined text-base">search</span>
-                  <span>Tìm kiếm Fanpage:</span>
+                  <span>Tìm kiếm Fanpage / ID BM:</span>
                 </label>
                 <div className="relative">
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={e => setSearchQuery(e.target.value)}
-                    placeholder="Nhập tên Fanpage hoặc ID..."
+                    placeholder="Nhập tên Fanpage, ID Page hoặc ID BM..."
                     className="w-full px-3.5 py-2 pl-9 bg-fb-surface-hover/30 border border-fb-surface-hover/60 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500/60"
                   />
                   <span className="material-symbols-outlined absolute left-2.5 top-2.5 text-slate-400 text-sm">
@@ -631,6 +851,22 @@ export default function PageBrandingMuse() {
                 <span>Chưa có ảnh bìa hoặc avatar</span>
                 <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-amber-500/30 text-amber-200">
                   {stats.missingAny}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFilterMode('has_branding')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                  filterMode === 'has_branding'
+                    ? 'bg-fb-blue/20 border-fb-blue text-blue-300 shadow-xs'
+                    : 'bg-fb-surface-hover/20 border-slate-700/60 text-slate-400 hover:border-slate-500'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[15px]">autorenew</span>
+                <span>Đã có ảnh (Vẽ lại)</span>
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-800 text-blue-300 font-mono">
+                  {stats.hasAnyBranding}
                 </span>
               </button>
 
@@ -705,6 +941,11 @@ export default function PageBrandingMuse() {
                   className="w-4 h-4 rounded text-emerald-500 focus:ring-emerald-500 focus:ring-offset-slate-900 cursor-pointer"
                 />
                 <span className="font-bold">Danh sách Fanpage ({filteredPages.length} Page phù hợp)</span>
+                {selectedBmId !== 'all' && (
+                  <span className="px-2 py-0.5 rounded-md bg-fb-blue/15 text-blue-300 border border-fb-blue/30 text-[10px] font-mono">
+                    {selectedBmId === 'no_bm' ? 'Cá nhân / Không BM' : `ID BM: ${selectedBmId.slice(3)}`}
+                  </span>
+                )}
               </div>
               <div className="text-emerald-400 font-mono font-bold text-xs">
                 Đã chọn: {selectedPageIds.length} Page
@@ -757,8 +998,13 @@ export default function PageBrandingMuse() {
 
                         {/** Thông tin Page */}
                         <div className="min-w-0 flex-1">
-                          <div className="font-bold text-white text-xs sm:text-sm truncate flex items-center gap-2">
-                            <span>{page.name}</span>
+                          <div className="font-bold text-white text-xs sm:text-sm truncate flex items-center gap-2 flex-wrap">
+                            <span className="truncate">{page.name}</span>
+                            {page.businessId && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-fb-blue/15 text-blue-300 border border-fb-blue/30 font-mono font-semibold shrink-0">
+                                BM: {page.businessId}
+                              </span>
+                            )}
                             {page.businessName && (
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-normal shrink-0">
                                 {page.businessName}
@@ -774,7 +1020,7 @@ export default function PageBrandingMuse() {
                       </div>
 
                       {/** Cột Trạng Thái Nhận Diện */}
-                      <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
                         {/** Trạng thái Avatar */}
                         {hasAvatar ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
@@ -816,6 +1062,22 @@ export default function PageBrandingMuse() {
                           </span>
                         )}
 
+                        {/** Nút Vẽ lại nhanh (cho Page đã có ảnh hoặc cần đổi tên vẽ lại) */}
+                        {(hasAvatar || hasCover) && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenRedrawModal([page]);
+                            }}
+                            className="px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer"
+                            title="Vẽ lại Avatar & Ảnh bìa theo tên Page mới"
+                          >
+                            <span className="material-symbols-outlined text-[14px]">autorenew</span>
+                            <span>Vẽ lại</span>
+                          </button>
+                        )}
+
                         {/** Nút Chuyển nhanh qua tab cấu hình */}
                         <button
                           type="button"
@@ -824,7 +1086,7 @@ export default function PageBrandingMuse() {
                             setSelectedPageIds([page.id]);
                             setActiveTab(2);
                           }}
-                          className="p-1.5 hover:bg-fb-surface-hover rounded-lg text-slate-400 hover:text-white transition-colors"
+                          className="p-1.5 hover:bg-fb-surface-hover rounded-lg text-slate-400 hover:text-white transition-colors cursor-pointer"
                           title="Cấu hình Prompt cho Page này"
                         >
                           <span className="material-symbols-outlined text-sm">edit_note</span>
@@ -840,8 +1102,28 @@ export default function PageBrandingMuse() {
             <div className="p-3 bg-slate-900/40 border-t border-fb-surface-hover/50 flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs text-slate-400">
                 Hiển thị <b className="text-white">{filteredPages.length}</b> Fanpage
+                {selectedPageIds.length > 0 && (
+                  <span className="ml-2 text-emerald-400 font-semibold">• Đang tích chọn {selectedPageIds.length} Page</span>
+                )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targets = selectedPageIds.length > 0
+                      ? activePages.filter(p => selectedPageIds.includes(p.id))
+                      : filteredPages;
+                    handleOpenRedrawModal(targets);
+                  }}
+                  disabled={selectedPageIds.length === 0 && filteredPages.length === 0}
+                  className="px-3.5 py-2 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                  title="Vẽ lại Avatar & Ảnh bìa mới theo tên Fanpage mới (tự đồng bộ tên từ Facebook)"
+                >
+                  <span className="material-symbols-outlined text-sm">autorenew</span>
+                  <span>
+                    Vẽ Lại Avatar & Banner ({selectedPageIds.length > 0 ? selectedPageIds.length : filteredPages.length} Page)
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1309,6 +1591,25 @@ export default function PageBrandingMuse() {
                   </div>
                 )}
 
+                {/** Switch 3: Tự động đồng bộ tên Page mới từ Facebook trước khi vẽ */}
+                {(enableAvatar || enableCover) && (
+                  <div className="pt-1 flex items-center justify-between">
+                    <div className="space-y-0.5 pr-2">
+                      <div className="text-xs font-bold text-white">Đồng bộ tên Page từ Facebook</div>
+                      <div className="text-[10px] text-slate-400">Tự lấy tên mới nhất từ FB trước khi vẽ (nếu bạn vừa đổi tên Page).</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSyncNameBeforeDraw(!syncNameBeforeDraw)}
+                      className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors shrink-0 cursor-pointer ${
+                        syncNameBeforeDraw ? 'bg-emerald-500' : 'bg-black/30 shadow-inner border border-white/5'
+                      }`}
+                    >
+                      <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${syncNameBeforeDraw ? 'translate-x-5' : 'translate-x-1'}`} />
+                    </button>
+                  </div>
+                )}
+
                 {/** Tóm tắt phạm vi */}
                 <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl space-y-1.5 text-xs text-emerald-300">
                   <div className="flex items-center gap-1.5 font-bold text-emerald-400">
@@ -1320,6 +1621,12 @@ export default function PageBrandingMuse() {
                       ? `Đang chọn ${selectedPageIds.length} Fanpage cụ thể.`
                       : `Áp dụng cho ${targetPagesForExecution.length} Fanpage theo bộ lọc hiện tại.`}
                   </div>
+                  {targetPagesForExecution.some(p => !!p.brandingAvatarUrl || !!p.brandingCoverUrl) && (
+                    <div className="text-[11px] text-amber-300 pt-1 border-t border-emerald-500/20 flex items-center gap-1">
+                      <span className="material-symbols-outlined text-[13px]">autorenew</span>
+                      <span>Chế độ vẽ lại: Sẽ tạo mới và ghi đè Avatar/Ảnh bìa cũ.</span>
+                    </div>
+                  )}
                 </div>
 
                 {/** Nút Bắt Đầu Thực Thi Chính */}
@@ -1408,7 +1715,7 @@ export default function PageBrandingMuse() {
                 <span className={`p-2 rounded-xl border ${
                   queueStatus?.worker?.online
                     ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                    : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                    : 'bg-red-500/15 text-red-400 border-red-500/30'
                 }`}>
                   <span className="material-symbols-outlined text-lg">smart_toy</span>
                 </span>
@@ -1427,8 +1734,8 @@ export default function PageBrandingMuse() {
                     <span>🟢 Worker Trực Tuyến ({queueStatus.worker.workerName || 'Port 9245'})</span>
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30 font-mono">
-                    <span className="w-2 h-2 rounded-full bg-rose-400" />
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-red-500/15 text-red-400 border border-red-500/30 font-mono">
+                    <span className="w-2 h-2 rounded-full bg-red-400" />
                     <span>🔴 Worker Chưa Kết Nối (Offline)</span>
                   </span>
                 )}
@@ -1488,7 +1795,7 @@ export default function PageBrandingMuse() {
 
               <div className="p-3 rounded-xl bg-slate-900/40 border border-slate-700/60 text-center">
                 <div className="text-[10px] text-slate-400 font-bold uppercase">Lỗi (Failed)</div>
-                <div className="text-xl font-bold text-rose-400 mt-0.5">
+                <div className="text-xl font-bold text-red-400 mt-0.5">
                   {queueStatus?.queue?.failed || 0}
                 </div>
               </div>
@@ -1518,7 +1825,7 @@ export default function PageBrandingMuse() {
                   <button
                     type="button"
                     onClick={handleClearAllQueue}
-                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-950/40 border border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-400 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer"
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-red-950/40 border border-slate-700 hover:border-red-500/40 text-slate-300 hover:text-red-400 font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer"
                     title="Xóa toàn bộ Fanpage đang chờ vẽ khỏi hàng đợi"
                   >
                     <span className="material-symbols-outlined text-sm">delete_sweep</span>
@@ -1543,162 +1850,487 @@ export default function PageBrandingMuse() {
 
           {/** Lưới Xem Trước Mockup Fanpage Facebook Chuẩn Thực Tế */}
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <span className="material-symbols-outlined text-emerald-400">preview</span>
-                <span>Thư Viện Nhận Diện Fanpage (Mockup Facebook Chuẩn)</span>
-              </h3>
-              <div className="text-xs text-slate-400">
-                Hiển thị các Fanpage trong hệ thống kèm Avatar 1:1 và Cover 16:9
+            <div className="bg-fb-surface rounded-2xl shadow-lg border border-fb-surface-hover/50 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <span className="material-symbols-outlined text-emerald-400">preview</span>
+                  <span>Thư Viện Nhận Diện Fanpage ({tab3FilteredPages.length} Page)</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => handleOpenRedrawModal(tab3FilteredPages)}
+                  disabled={tab3FilteredPages.length === 0}
+                  className="px-3.5 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                  title="Vẽ lại Avatar & Ảnh bìa cho toàn bộ các Page đang hiển thị theo bộ lọc ID BM"
+                >
+                  <span className="material-symbols-outlined text-sm">autorenew</span>
+                  <span>Vẽ Lại Tất Cả Đang Lọc ({tab3FilteredPages.length} Page)</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                <div className="md:col-span-5">
+                  <CustomDropdown
+                    value={selectedBmId}
+                    onChange={val => {
+                      setSelectedBmId(String(val));
+                      setSelectedPageIds([]);
+                    }}
+                    options={bmDropdownOptions}
+                    className="w-full"
+                  />
+                </div>
+                <div className="md:col-span-4 relative">
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    placeholder="Tìm tên Page, ID Page hoặc ID BM..."
+                    className="w-full px-3.5 py-1.5 pl-9 bg-fb-surface-hover/30 border border-fb-surface-hover/60 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500/60"
+                  />
+                  <span className="material-symbols-outlined absolute left-2.5 top-2 text-slate-400 text-sm">
+                    search
+                  </span>
+                </div>
+                <div className="md:col-span-3 flex items-center gap-1.5 flex-wrap justify-end">
+                  {([
+                    { id: 'all', label: 'Tất cả' },
+                    { id: 'has_branding', label: 'Đã có ảnh' },
+                    { id: 'missing', label: 'Thiếu ảnh' },
+                    { id: 'in_queue', label: 'Hàng đợi' },
+                  ] as const).map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTab3FilterMode(opt.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                        tab3FilterMode === opt.id
+                          ? 'bg-emerald-500/20 border-emerald-500 text-emerald-300'
+                          : 'bg-fb-surface-hover/20 border-slate-700/60 text-slate-400 hover:border-slate-500'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-              {pages.map(page => {
-                const hasAvatar = !!page.brandingAvatarUrl;
-                const hasCover = !!page.brandingCoverUrl;
-                const isApplying = isApplyingFacebook === page.id;
+            {tab3FilteredPages.length === 0 ? (
+              <div className="bg-fb-surface rounded-2xl border border-fb-surface-hover/50 p-10 text-center text-slate-400 text-xs space-y-1.5">
+                <span className="material-symbols-outlined text-3xl text-slate-500">filter_none</span>
+                <div>Không có Fanpage nào phù hợp với bộ lọc ID BM / tìm kiếm hiện tại.</div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                {tab3FilteredPages.map(page => {
+                  const hasAvatar = !!page.brandingAvatarUrl;
+                  const hasCover = !!page.brandingCoverUrl;
+                  const isApplying = isApplyingFacebook === page.id;
 
-                return (
-                  <div
-                    key={page.id}
-                    className="bg-fb-surface rounded-2xl border border-fb-surface-hover/60 overflow-hidden shadow-lg flex flex-col justify-between transition-all hover:border-slate-600"
-                  >
-                    <div>
-                      {/** Khung Mockup Cover Banner 16:9 */}
-                      <div className="relative aspect-video bg-slate-900 overflow-hidden border-b border-fb-surface-hover/40">
-                        {page.brandingCoverUrl ? (
-                          <img
-                            src={page.brandingCoverUrl}
-                            alt="Cover"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex flex-col items-center justify-center text-slate-500 text-xs p-4 text-center">
-                            <span className="material-symbols-outlined text-3xl mb-1 text-slate-600">panorama</span>
-                            <span>Chưa có ảnh bìa tùy chỉnh</span>
-                            <span className="text-[10px] text-slate-600 mt-0.5">Sẵn sàng để Muse vẽ</span>
-                          </div>
-                        )}
-
-                        {/** Badge BM nổi góc phải */}
-                        {page.businessName && (
-                          <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-slate-950/80 backdrop-blur-md text-slate-300 text-[10px] font-bold border border-white/10">
-                            {page.businessName}
-                          </span>
-                        )}
-
-                        {/** Avatar 1:1 đè góc dưới trái */}
-                        <div className="absolute -bottom-4 left-4 w-14 h-14 rounded-full border-3 border-fb-surface overflow-hidden bg-slate-800 shadow-xl">
-                          {page.brandingAvatarUrl || page.avatar ? (
+                  return (
+                    <div
+                      key={page.id}
+                      className="bg-fb-surface rounded-2xl border border-fb-surface-hover/60 overflow-hidden shadow-lg flex flex-col justify-between transition-all hover:border-slate-600"
+                    >
+                      <div>
+                        {/** Khung Mockup Cover Banner 16:9 */}
+                        <div className="relative aspect-video bg-slate-900 overflow-hidden border-b border-fb-surface-hover/40">
+                          {page.brandingCoverUrl ? (
                             <img
-                              src={page.brandingAvatarUrl || page.avatar}
-                              alt="Avatar"
+                              src={page.brandingCoverUrl}
+                              alt="Cover"
                               className="w-full h-full object-cover"
                             />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center text-slate-400 font-bold text-sm">
-                              {page.name.slice(0, 2).toUpperCase()}
+                            <div className="w-full h-full flex flex-col items-center justify-center text-slate-500 text-xs p-4 text-center">
+                              <span className="material-symbols-outlined text-3xl mb-1 text-slate-600">panorama</span>
+                              <span>Chưa có ảnh bìa tùy chỉnh</span>
+                              <span className="text-[10px] text-slate-600 mt-0.5">Sẵn sàng để Muse vẽ</span>
                             </div>
                           )}
+
+                          {/** Badge ID BM & Tên BM nổi góc phải */}
+                          <div className="absolute top-2 right-2 flex items-center gap-1 max-w-[85%] flex-wrap justify-end">
+                            {page.businessId && (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-950/85 backdrop-blur-md text-blue-300 text-[10px] font-mono font-bold border border-fb-blue/40">
+                                BM: {page.businessId}
+                              </span>
+                            )}
+                            {page.businessName && (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-950/80 backdrop-blur-md text-slate-300 text-[10px] font-bold border border-white/10 truncate max-w-[140px]">
+                                {page.businessName}
+                              </span>
+                            )}
+                          </div>
+
+                          {/** Avatar 1:1 đè góc dưới trái */}
+                          <div className="absolute -bottom-4 left-4 w-14 h-14 rounded-full border-3 border-fb-surface overflow-hidden bg-slate-800 shadow-xl">
+                            {page.brandingAvatarUrl || page.avatar ? (
+                              <img
+                                src={page.brandingAvatarUrl || page.avatar}
+                                alt="Avatar"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-slate-400 font-bold text-sm">
+                                {page.name.slice(0, 2).toUpperCase()}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/** Thông tin Fanpage bên dưới */}
+                        <div className="pt-6 p-4 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <h4 className="font-bold text-white text-sm truncate" title={page.name}>
+                              {page.name}
+                            </h4>
+                            {page.brandingStatus === 'PENDING' && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                                Chờ Muse vẽ
+                              </span>
+                            )}
+                            {page.brandingStatus === 'PROCESSING' && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 shrink-0 animate-pulse">
+                                Đang vẽ...
+                              </span>
+                            )}
+                            {page.brandingStatus === 'COMPLETED' && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
+                                Đã hoàn thành
+                              </span>
+                            )}
+                            {page.brandingStatus === 'FAILED' && (
+                              <span
+                                className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/15 text-red-400 border border-red-500/30 shrink-0"
+                                title={page.brandingError || 'Vẽ ảnh thất bại'}
+                              >
+                                Lỗi
+                              </span>
+                            )}
+                          </div>
+
+                          {/** Dòng Bio xem trước theo chuẩn Facebook */}
+                          {page.brandingBio ? (
+                            <p className="text-[11px] text-slate-300 italic line-clamp-2 bg-slate-900/50 p-2 rounded-lg border border-slate-700/40">
+                              "{page.brandingBio}"
+                            </p>
+                          ) : (
+                            <p className="text-[10px] text-slate-500 italic">
+                              Chưa cài đặt tiểu sử theo chủ đề
+                            </p>
+                          )}
+
+                          <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1">
+                            <span className="font-mono">ID: {page.fb_page_id || page.id}</span>
+                            <span className="text-emerald-400/90 font-medium">{page.primarySourceWeb || 't9.goxo.us'}</span>
+                          </div>
                         </div>
                       </div>
 
-                      {/** Thông tin Fanpage bên dưới */}
-                      <div className="pt-6 p-4 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <h4 className="font-bold text-white text-sm truncate" title={page.name}>
-                            {page.name}
-                          </h4>
-                          {page.brandingStatus === 'PENDING' && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
-                              Chờ Muse vẽ
-                            </span>
+                      {/** Thanh Thao Tác Dưới Cùng */}
+                      <div className="p-3 bg-slate-900/30 border-t border-fb-surface-hover/40 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          {page.brandingCoverUrl && (
+                            <a
+                              href={page.brandingCoverUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="p-1.5 hover:bg-fb-surface-hover rounded-lg text-slate-400 hover:text-white transition-colors"
+                              title="Xem Ảnh Bìa gốc"
+                            >
+                              <span className="material-symbols-outlined text-sm">open_in_new</span>
+                            </a>
                           )}
-                          {page.brandingStatus === 'PROCESSING' && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 shrink-0 animate-pulse">
-                              Đang vẽ...
-                            </span>
-                          )}
-                          {page.brandingStatus === 'COMPLETED' && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
-                              Đã hoàn thành
-                            </span>
+                          {page.brandingStatus && page.brandingStatus !== 'NONE' && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetJob(page.id)}
+                              className="p-1.5 hover:bg-fb-surface-hover rounded-lg text-slate-400 hover:text-red-400 transition-colors cursor-pointer"
+                              title="Reset trạng thái job"
+                            >
+                              <span className="material-symbols-outlined text-sm">restart_alt</span>
+                            </button>
                           )}
                         </div>
 
-                        {/** Dòng Bio xem trước theo chuẩn Facebook */}
-                        {page.brandingBio ? (
-                          <p className="text-[11px] text-slate-300 italic line-clamp-2 bg-slate-900/50 p-2 rounded-lg border border-slate-700/40">
-                            "{page.brandingBio}"
-                          </p>
-                        ) : (
-                          <p className="text-[10px] text-slate-500 italic">
-                            Chưa cài đặt tiểu sử theo chủ đề
-                          </p>
-                        )}
-
-                        <div className="text-[11px] text-slate-400 flex items-center justify-between pt-1">
-                          <span className="font-mono">ID: {page.fb_page_id || page.id}</span>
-                          <span className="text-emerald-400/90 font-medium">{page.primarySourceWeb || 't9.goxo.us'}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/** Thanh Thao Tác Dưới Cùng */}
-                    <div className="p-3 bg-slate-900/30 border-t border-fb-surface-hover/40 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        {page.brandingCoverUrl && (
-                          <a
-                            href={page.brandingCoverUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="p-1.5 hover:bg-fb-surface-hover rounded-lg text-slate-400 hover:text-white transition-colors"
-                            title="Xem Ảnh Bìa gốc"
-                          >
-                            <span className="material-symbols-outlined text-sm">open_in_new</span>
-                          </a>
-                        )}
-                        {page.brandingStatus && page.brandingStatus !== 'NONE' && (
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => handleResetJob(page.id)}
-                            className="p-1.5 hover:bg-fb-surface-hover rounded-lg text-slate-400 hover:text-rose-400 transition-colors"
-                            title="Reset trạng thái job"
+                            onClick={() => handleOpenRedrawModal([page])}
+                            className="px-2.5 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-bold rounded-xl flex items-center gap-1 transition-all cursor-pointer"
+                            title="Vẽ lại Avatar & Ảnh bìa mới theo tên Fanpage mới"
                           >
-                            <span className="material-symbols-outlined text-sm">restart_alt</span>
+                            <span className="material-symbols-outlined text-sm">autorenew</span>
+                            <span>Vẽ lại</span>
                           </button>
-                        )}
-                      </div>
 
-                      {(hasAvatar || hasCover || !!(page.brandingBio || (page as any).branding_bio)) ? (
-                        <button
-                          type="button"
-                          onClick={() => handleApplySinglePageFacebook(page)}
-                          disabled={isApplying}
-                          className="px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 text-xs font-bold rounded-xl flex items-center gap-1 transition-all cursor-pointer"
-                        >
-                          <span className="material-symbols-outlined text-sm">
-                            {isApplying ? 'sync' : 'publish'}
-                          </span>
-                          <span>{isApplying ? 'Đang gắn...' : 'Gắn lên Facebook'}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedPageIds([page.id]);
-                            setActiveTab(2);
-                          }}
-                          className="px-3 py-1.5 bg-fb-surface-hover hover:bg-fb-surface-hover/80 text-fb-text text-xs font-bold rounded-xl transition-colors cursor-pointer"
-                        >
-                          Cấu hình Page này
-                        </button>
-                      )}
+                          {(hasAvatar || hasCover || !!(page.brandingBio || (page as any).branding_bio)) ? (
+                            <button
+                              type="button"
+                              onClick={() => handleApplySinglePageFacebook(page)}
+                              disabled={isApplying}
+                              className="px-2.5 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-400 text-xs font-bold rounded-xl flex items-center gap-1 transition-all cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-sm">
+                                {isApplying ? 'sync' : 'publish'}
+                              </span>
+                              <span>{isApplying ? 'Đang gắn...' : 'Gắn FB'}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedPageIds([page.id]);
+                                setActiveTab(2);
+                              }}
+                              className="px-2.5 py-1.5 bg-fb-surface-hover hover:bg-fb-surface-hover/80 text-fb-text text-xs font-bold rounded-xl transition-colors cursor-pointer"
+                            >
+                              Cấu hình
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/** =========================================================================
+       * MODAL VẼ LẠI AVATAR & BANNER (KHI ĐÃ ĐỔI TÊN PAGE HOẶC MUỐN LÀM MỚI)
+       * ========================================================================= */}
+      {redrawTargetPages && redrawTargetPages.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
+          onClick={() => !isSubmittingRedraw && setRedrawTargetPages(null)}
+        >
+          <div
+            className="bg-fb-surface border border-fb-surface-hover rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={e => e.stopPropagation()}
+          >
+            {/** Header Modal */}
+            <div className="p-4 sm:p-5 border-b border-fb-surface-hover/60 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-300 shrink-0">
+                  <span className="material-symbols-outlined text-xl">autorenew</span>
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-black text-white">
+                    Vẽ Lại Avatar & Ảnh Bìa ({redrawTargetPages.length} Fanpage)
+                  </h3>
+                  <p className="text-[11px] text-fb-text-muted mt-0.5">
+                    Tự động đồng bộ tên Fanpage mới nhất từ Facebook và đưa vào hàng đợi Muse để vẽ lại bộ nhận diện mới.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isSubmittingRedraw && setRedrawTargetPages(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-fb-surface-hover transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-lg">close</span>
+              </button>
+            </div>
+
+            {/** Body Modal */}
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto custom-scrollbar">
+              {/** Danh sách Page sẽ vẽ lại */}
+              <div className="p-3 rounded-xl bg-slate-900/50 border border-fb-surface-hover/60 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-300">
+                    Fanpage áp dụng ({redrawTargetPages.length}):
+                  </span>
+                  {redrawTargetPages.length === 1 && redrawTargetPages[0].businessId && (
+                    <span className="px-2 py-0.5 rounded bg-fb-blue/15 text-blue-300 border border-fb-blue/30 text-[10px] font-mono">
+                      ID BM: {redrawTargetPages[0].businessId}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                  {redrawTargetPages.map(p => (
+                    <span
+                      key={p.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-fb-surface-hover/50 border border-fb-surface-hover text-xs text-white font-semibold"
+                    >
+                      <span className="truncate max-w-[200px]">{p.name}</span>
+                      <span className="text-[10px] text-slate-400 font-mono">({p.fb_page_id || p.id})</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {/** Chọn hạng mục vẽ lại + Tùy chọn Switch chuẩn FacebookPageSettings */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3 rounded-xl bg-slate-900/40 border border-fb-surface-hover/60 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-white">Vẽ lại Avatar (1:1)</div>
+                    <div className="text-[10px] text-slate-400">Ghi đè ảnh đại diện vuông 1024x1024</div>
                   </div>
-                );
-              })}
+                  <button
+                    type="button"
+                    onClick={() => setRedrawAvatar(!redrawAvatar)}
+                    className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors shrink-0 cursor-pointer ${
+                      redrawAvatar ? 'bg-emerald-500' : 'bg-black/30 shadow-inner border border-white/5'
+                    }`}
+                  >
+                    <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${redrawAvatar ? 'translate-x-5' : 'translate-x-1'}`} />
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-900/40 border border-fb-surface-hover/60 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-white">Vẽ lại Ảnh bìa (16:9)</div>
+                    <div className="text-[10px] text-slate-400">Ghi đè banner ngang điện ảnh 16:9</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRedrawCover(!redrawCover)}
+                    className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors shrink-0 cursor-pointer ${
+                      redrawCover ? 'bg-emerald-500' : 'bg-black/30 shadow-inner border border-white/5'
+                    }`}
+                  >
+                    <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${redrawCover ? 'translate-x-5' : 'translate-x-1'}`} />
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-900/40 border border-cyan-500/30 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-cyan-300">Đồng bộ tên mới từ FB</div>
+                    <div className="text-[10px] text-slate-400">Lấy tên Page mới nhất trước khi vẽ</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRedrawSyncName(!redrawSyncName)}
+                    className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors shrink-0 cursor-pointer ${
+                      redrawSyncName ? 'bg-emerald-500' : 'bg-black/30 shadow-inner border border-white/5'
+                    }`}
+                  >
+                    <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${redrawSyncName ? 'translate-x-5' : 'translate-x-1'}`} />
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-900/40 border border-fb-surface-hover/60 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-white">Tự động gắn lên Facebook</div>
+                    <div className="text-[10px] text-slate-400">Cập nhật ngay lên FB khi Muse vẽ xong</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRedrawAutoApply(!redrawAutoApply)}
+                    className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors shrink-0 cursor-pointer ${
+                      redrawAutoApply ? 'bg-emerald-500' : 'bg-black/30 shadow-inner border border-white/5'
+                    }`}
+                  >
+                    <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${redrawAutoApply ? 'translate-x-5' : 'translate-x-1'}`} />
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-900/40 border border-fb-surface-hover/60 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-white">Cập nhật lại Bio & Mô tả</div>
+                    <div className="text-[10px] text-slate-400">Đổi tên Page trong Bio/About (English)</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRedrawBioDesc(!redrawBioDesc)}
+                    className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors shrink-0 cursor-pointer ${
+                      redrawBioDesc ? 'bg-emerald-500' : 'bg-black/30 shadow-inner border border-white/5'
+                    }`}
+                  >
+                    <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${redrawBioDesc ? 'translate-x-5' : 'translate-x-1'}`} />
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-900/40 border border-fb-surface-hover/60 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-white">Chèn Tên Typography</div>
+                    <div className="text-[10px] text-slate-400">Vẽ nổi tên Fanpage mới vào Artwork</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRedrawIncludeNameText(!redrawIncludeNameText)}
+                    className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors shrink-0 cursor-pointer ${
+                      redrawIncludeNameText ? 'bg-emerald-500' : 'bg-black/30 shadow-inner border border-white/5'
+                    }`}
+                  >
+                    <span className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${redrawIncludeNameText ? 'translate-x-5' : 'translate-x-1'}`} />
+                  </button>
+                </div>
+              </div>
+
+              {/** Chọn Chủ Đề Mẫu */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-fb-text-muted uppercase">
+                  Chủ đề & Phong cách vẽ lại:
+                </label>
+                <CustomDropdown
+                  value={redrawThemeId}
+                  onChange={val => handleSelectRedrawTheme(String(val))}
+                  options={THEME_PRESETS.map(t => ({ value: t.id, label: t.name }))}
+                  className="w-full"
+                />
+              </div>
+
+              {/** Prompt Avatar & Cover */}
+              {redrawAvatar && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-emerald-400">
+                    Prompt Vẽ Lại Avatar (1:1) — Biến {'{PAGE_NAME}'} sẽ tự điền tên mới:
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={redrawAvatarPrompt}
+                    onChange={e => setRedrawAvatarPrompt(e.target.value)}
+                    className="w-full p-3 bg-slate-900/60 border border-slate-700/60 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 font-mono leading-relaxed"
+                  />
+                </div>
+              )}
+
+              {redrawCover && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-teal-400">
+                    Prompt Vẽ Lại Ảnh Bìa / Banner (16:9) — Biến {'{PAGE_NAME}'} sẽ tự điền tên mới:
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={redrawCoverPrompt}
+                    onChange={e => setRedrawCoverPrompt(e.target.value)}
+                    className="w-full p-3 bg-slate-900/60 border border-slate-700/60 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-teal-500 font-mono leading-relaxed"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/** Footer Modal */}
+            <div className="p-4 border-t border-fb-surface-hover/60 bg-slate-900/40 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setRedrawTargetPages(null)}
+                disabled={isSubmittingRedraw}
+                className="px-4 py-2 bg-fb-surface-hover hover:bg-fb-surface-hover/80 text-fb-text font-bold rounded-xl text-xs transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmRedrawSubmit}
+                disabled={isSubmittingRedraw || (!redrawAvatar && !redrawCover)}
+                className="px-5 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-90 text-white font-bold rounded-xl text-xs flex items-center gap-2 shadow-lg shadow-emerald-500/20 transition-all cursor-pointer disabled:opacity-50"
+              >
+                <span className={`material-symbols-outlined text-sm ${isSubmittingRedraw ? 'animate-spin' : ''}`}>
+                  {isSubmittingRedraw ? 'sync' : 'autorenew'}
+                </span>
+                <span>
+                  {isSubmittingRedraw
+                    ? 'Đang đồng bộ tên & gửi hàng đợi...'
+                    : `Đưa ${redrawTargetPages.length} Page Vào Hàng Đợi Vẽ Lại`}
+                </span>
+              </button>
             </div>
           </div>
         </div>
